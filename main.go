@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/minhhoccode111/agy-switch/cmd"
@@ -27,6 +28,25 @@ import (
 // version is set at build time with -ldflags "-X main.version=...".
 // It defaults to "dev" for unversioned builds.
 var version = "dev"
+
+// resolveVersion returns the version shown by `agy-switch version` and
+// `-v`/`--version`. An explicit ldflags version (anything other than empty or
+// "dev") wins. Otherwise it falls back to the main module version embedded by
+// `go install module@version` via debug.ReadBuildInfo, because go install does
+// not apply Makefile ldflags; local "(devel)" builds without build info remain
+// "dev".
+func resolveVersion(ldflagsVersion string, buildInfo *debug.BuildInfo) string {
+	if ldflagsVersion != "" && ldflagsVersion != "dev" {
+		return ldflagsVersion
+	}
+	if buildInfo != nil && buildInfo.Main.Version != "" && buildInfo.Main.Version != "(devel)" {
+		return buildInfo.Main.Version
+	}
+	if ldflagsVersion != "" {
+		return ldflagsVersion
+	}
+	return "dev"
+}
 
 // main wires the production adapters, runs the CLI with a signal-aware
 // context, and maps failures to exit codes.
@@ -52,7 +72,8 @@ func main() {
 		os.Exit(1)
 	}
 	svc := app.New(keyring.SystemStore{}, marker, agy.NewExecRunner(), lock)
-	root := cmd.NewRootCmd(svc, ui.HuhPicker{}, os.Stdout, version)
+	buildInfo, _ := debug.ReadBuildInfo()
+	root := cmd.NewRootCmd(svc, ui.HuhPicker{}, os.Stdout, resolveVersion(version, buildInfo))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	context.AfterFunc(ctx, stop)
