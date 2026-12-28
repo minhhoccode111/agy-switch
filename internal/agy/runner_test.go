@@ -132,3 +132,85 @@ func TestExecRunnerLogoutArgs(t *testing.T) {
 		t.Fatalf("args = %q, want %q", got, "logout")
 	}
 }
+
+func waitForFile(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+}
+
+func TestExecRunnerLoginSendsInterruptOnCancel(t *testing.T) {
+	dir := t.TempDir()
+	readyFile := filepath.Join(dir, "ready")
+	sigFile := filepath.Join(dir, "sig")
+	bin := writeFakeAgy(t, `trap 'echo int > "$SIG_FILE"; exit 130' INT
+: > "$READY_FILE"
+sleep 5 &
+wait $!
+`)
+	t.Setenv("READY_FILE", readyFile)
+	t.Setenv("SIG_FILE", sigFile)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- (ExecRunner{Binary: bin}).Login(ctx, false)
+	}()
+
+	waitForFile(t, readyFile, 2*time.Second)
+	cancel()
+
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Login error = %v, want context.Canceled", err)
+	}
+	got, err := os.ReadFile(sigFile)
+	if err != nil {
+		t.Fatalf("ReadFile(sigFile): %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "int" {
+		t.Fatalf("sigFile = %q, want %q", string(got), "int")
+	}
+}
+
+func TestExecRunnerLogoutSendsInterruptOnCancel(t *testing.T) {
+	dir := t.TempDir()
+	readyFile := filepath.Join(dir, "ready")
+	sigFile := filepath.Join(dir, "sig")
+	bin := writeFakeAgy(t, `trap 'echo int > "$SIG_FILE"; exit 130' INT
+: > "$READY_FILE"
+sleep 5 &
+wait $!
+`)
+	t.Setenv("READY_FILE", readyFile)
+	t.Setenv("SIG_FILE", sigFile)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- (ExecRunner{Binary: bin}).Logout(ctx)
+	}()
+
+	waitForFile(t, readyFile, 2*time.Second)
+	cancel()
+
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Logout error = %v, want context.Canceled", err)
+	}
+	got, err := os.ReadFile(sigFile)
+	if err != nil {
+		t.Fatalf("ReadFile(sigFile): %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "int" {
+		t.Fatalf("sigFile = %q, want %q", string(got), "int")
+	}
+}

@@ -15,6 +15,14 @@ func TestSystemStoreGetSetDelete(t *testing.T) {
 		t.Fatalf("Get missing: got %v, want ErrNotFound", err)
 	}
 
+	emptyUsers, err := store.ListUsers("empty-svc")
+	if err != nil {
+		t.Fatalf("ListUsers empty service: %v", err)
+	}
+	if len(emptyUsers) != 0 {
+		t.Fatalf("ListUsers empty service = %v, want empty", emptyUsers)
+	}
+
 	if err := store.Set("svc", "user", "secret"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}

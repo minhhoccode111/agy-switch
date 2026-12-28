@@ -27,9 +27,9 @@ type Service interface {
 	// ListProfiles returns all saved profiles sorted by name.
 	ListProfiles() ([]app.Profile, error)
 	// Save snapshots the signed-in account as name, overwriting only with force.
-	Save(name string, force bool) (app.Profile, error)
+	Save(ctx context.Context, name string, force bool) (app.Profile, error)
 	// Use switches the live agy slot to the saved profile name.
-	Use(name string) (app.Profile, error)
+	Use(ctx context.Context, name string) (app.Profile, error)
 	// Login runs agy's login flow and saves the result as name, restoring the
 	// previous login if login fails; force overwrites an existing profile.
 	Login(ctx context.Context, name string, noBrowser, force bool) (app.Profile, error)
@@ -60,8 +60,8 @@ func NewRootCmd(svc Service, picker ui.Picker, out io.Writer, version string) *c
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runInteractiveUse(svc, picker, out)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runInteractiveUse(cmd.Context(), svc, picker, out)
 		},
 	}
 	root.SetOut(out)
@@ -85,7 +85,7 @@ func NewRootCmd(svc Service, picker ui.Picker, out io.Writer, version string) *c
 // ErrNotSignedIn from Current (nothing is marked active), and treats
 // ui.ErrCancelled as a quiet success with no output. Other errors propagate and
 // nothing is switched.
-func runInteractiveUse(svc Service, picker ui.Picker, out io.Writer) error {
+func runInteractiveUse(ctx context.Context, svc Service, picker ui.Picker, out io.Writer) error {
 	profiles, err := svc.ListProfiles()
 	if err != nil {
 		return err
@@ -110,14 +110,14 @@ func runInteractiveUse(svc Service, picker ui.Picker, out io.Writer) error {
 		}
 		options = append(options, ui.Option{Label: label, Value: p.Name})
 	}
-	name, err := picker.Pick("Switch agy account", options)
+	name, err := picker.Pick(ctx, "Switch agy account", options)
 	if err != nil {
 		if errors.Is(err, ui.ErrCancelled) {
 			return nil
 		}
 		return err
 	}
-	p, err := svc.Use(name)
+	p, err := svc.Use(ctx, name)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package agy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,6 +33,23 @@ import (
 // ExecRunner was built by NewExecRunner. It leaves room for a network token
 // refresh while preventing a hung child from holding the active keyring slot.
 const defaultUsageTimeout = 2 * time.Minute
+
+// interactiveShutdownDelay is how long Login and Logout wait for agy to exit
+// cleanly after receiving SIGINT before os/exec kills the process.
+const interactiveShutdownDelay = 3 * time.Second
+
+// configureInterrupt arranges for ctx cancellation to send os.Interrupt to
+// interactive agy subprocesses (falling back to Kill on signal errors) and
+// bounds how long Wait delays before closing pipes and returning.
+func configureInterrupt(cmd *exec.Cmd) {
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	cmd.WaitDelay = interactiveShutdownDelay
+}
 
 // Runner executes the agy CLI operations needed for account management.
 // Implementations must honor ctx cancellation; Manager.Usage relies on it to
@@ -87,14 +105,16 @@ func (r ExecRunner) binary() string {
 // runner's terminal streams attached so the interactive browser or code-paste
 // flow works.
 //
-// Cancellation kills the child via ctx; if ctx is done the returned error wraps
-// ctx.Err(), otherwise it wraps the exec failure with an "agy login" prefix.
+// Cancellation sends SIGINT via ctx (falling back to Kill after
+// interactiveShutdownDelay); if ctx is done the returned error wraps ctx.Err(),
+// otherwise it wraps the exec failure with an "agy login" prefix.
 func (r ExecRunner) Login(ctx context.Context, noBrowser bool) error {
 	args := []string{"login"}
 	if noBrowser {
 		args = append(args, "--no-browser")
 	}
 	cmd := exec.CommandContext(ctx, r.binary(), args...)
+	configureInterrupt(cmd)
 	cmd.Stdin = r.Stdin
 	cmd.Stdout = r.Stdout
 	cmd.Stderr = r.Stderr
@@ -109,10 +129,12 @@ func (r ExecRunner) Login(ctx context.Context, noBrowser bool) error {
 
 // Logout runs `agy logout` with the runner's terminal streams attached.
 //
-// Cancellation kills the child via ctx; if ctx is done the returned error wraps
-// ctx.Err(), otherwise it wraps the exec failure with an "agy logout" prefix.
+// Cancellation sends SIGINT via ctx (falling back to Kill after
+// interactiveShutdownDelay); if ctx is done the returned error wraps ctx.Err(),
+// otherwise it wraps the exec failure with an "agy logout" prefix.
 func (r ExecRunner) Logout(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, r.binary(), "logout")
+	configureInterrupt(cmd)
 	cmd.Stdin = r.Stdin
 	cmd.Stdout = r.Stdout
 	cmd.Stderr = r.Stderr

@@ -57,10 +57,12 @@ Set `AGY_SWITCH_ACCESSIBLE=1` to use the accessible interactive picker mode.
 
 - Active login slot: `service=gemini`, `username=antigravity-unified`
 - Session marker required by agy: `~/.gemini/antigravity-unified-session` (recreated when switching, because `agy logout` removes it)
+- Advisory lock file: `~/.gemini/agy-switch.lock` (serializes concurrent `agy-switch` runs that mutate the active slot)
 - Saved profiles: `service=agy-switch`, `username=<name>`
 - Active profile is matched by the credential's `id_token_email`
-- Tokens refreshed by `agy` are synced back to matching saved profiles when switching or checking usage
-- `login <name>` backs up the current login and marker, and restores both if the login fails
+- Tokens refreshed by `agy` are synced back to matching saved profiles when switching, logging in to a new profile, or checking usage
+- `usage` briefly swaps each target credential into the active keyring slot while running `agy --no-server usage --json`, so avoid running other `agy` commands during a check
+- `login <name>` backs up the current login and marker, and restores both if logout or login fails
 
 ## Development
 

@@ -17,11 +17,11 @@ func newUseCmd(svc Service, picker ui.Picker, out io.Writer) *cobra.Command {
 		Use:   "use [name]",
 		Short: "Switch to a saved account (pick interactively if no name is given)",
 		Args:  cobra.MaximumNArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
-				return runInteractiveUse(svc, picker, out)
+				return runInteractiveUse(cmd.Context(), svc, picker, out)
 			}
-			p, err := svc.Use(args[0])
+			p, err := svc.Use(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}

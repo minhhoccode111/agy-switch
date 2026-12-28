@@ -20,11 +20,13 @@ type fakeService struct {
 	profiles    []app.Profile
 	profilesErr error
 
+	saveCtx     context.Context
 	saveName    string
 	saveForce   bool
 	saveProfile app.Profile
 	saveErr     error
 
+	useCtx     context.Context
 	useName    string
 	useProfile app.Profile
 	useErr     error
@@ -61,14 +63,16 @@ func (f *fakeService) ListProfiles() ([]app.Profile, error) {
 	return f.profiles, f.profilesErr
 }
 
-func (f *fakeService) Save(name string, force bool) (app.Profile, error) {
+func (f *fakeService) Save(ctx context.Context, name string, force bool) (app.Profile, error) {
 	f.saveCalls++
+	f.saveCtx = ctx
 	f.saveName, f.saveForce = name, force
 	return f.saveProfile, f.saveErr
 }
 
-func (f *fakeService) Use(name string) (app.Profile, error) {
+func (f *fakeService) Use(ctx context.Context, name string) (app.Profile, error) {
 	f.useCalls++
+	f.useCtx = ctx
 	f.useName = name
 	return f.useProfile, f.useErr
 }
@@ -95,14 +99,16 @@ func (f *fakeService) Usage(ctx context.Context, name string) ([]app.UsageEntry,
 
 type fakePicker struct {
 	calls   int
+	ctx     context.Context
 	title   string
 	options []ui.Option
 	chosen  string
 	err     error
 }
 
-func (p *fakePicker) Pick(title string, options []ui.Option) (string, error) {
+func (p *fakePicker) Pick(ctx context.Context, title string, options []ui.Option) (string, error) {
 	p.calls++
+	p.ctx = ctx
 	p.title = title
 	p.options = options
 	if p.err != nil {
@@ -306,6 +312,18 @@ func TestCurrentDefaults(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	want := "Email:    a@example.com\nTier:     -\nSaved as: (unsaved)\n"
+	if out != want {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+}
+
+func TestCurrentEmptyEmail(t *testing.T) {
+	svc := &fakeService{current: app.Current{}}
+	out, err := runCmd(t, svc, &fakePicker{}, "current")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	want := "Email:    -\nTier:     -\nSaved as: (unsaved)\n"
 	if out != want {
 		t.Fatalf("output = %q, want %q", out, want)
 	}
@@ -525,8 +543,45 @@ func TestCommandsPropagateContext(t *testing.T) {
 	type ctxKey struct{}
 	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
 	svc := &fakeService{
+		profiles:     []app.Profile{{Name: "work", Email: "w@example.com"}},
+		saveProfile:  app.Profile{Name: "work", Email: "w@example.com"},
+		useProfile:   app.Profile{Name: "work", Email: "w@example.com"},
 		loginProfile: app.Profile{Name: "work", Email: "w@example.com"},
 		usageEntries: []app.UsageEntry{{Name: "work", Email: "w@example.com"}},
+	}
+
+	var saveOut bytes.Buffer
+	saveRoot := NewRootCmd(svc, &fakePicker{}, &saveOut, "1.2.3")
+	saveRoot.SetArgs([]string{"save", "work"})
+	if err := saveRoot.ExecuteContext(ctx); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if svc.saveCtx != ctx {
+		t.Fatal("save command did not pass root context to service")
+	}
+
+	var useOut bytes.Buffer
+	useRoot := NewRootCmd(svc, &fakePicker{}, &useOut, "1.2.3")
+	useRoot.SetArgs([]string{"use", "work"})
+	if err := useRoot.ExecuteContext(ctx); err != nil {
+		t.Fatalf("use: %v", err)
+	}
+	if svc.useCtx != ctx {
+		t.Fatal("use command did not pass root context to service")
+	}
+
+	svc.useCtx = nil
+	picker := &fakePicker{chosen: "work"}
+	var rootOut bytes.Buffer
+	root := NewRootCmd(svc, picker, &rootOut, "1.2.3")
+	if err := root.ExecuteContext(ctx); err != nil {
+		t.Fatalf("interactive root: %v", err)
+	}
+	if picker.ctx != ctx {
+		t.Fatal("interactive root did not pass root context to picker")
+	}
+	if svc.useCtx != ctx {
+		t.Fatal("interactive root did not pass root context to service.Use")
 	}
 
 	var loginOut bytes.Buffer

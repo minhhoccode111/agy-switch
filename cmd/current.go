@@ -8,9 +8,9 @@ import (
 )
 
 // newCurrentCmd builds `current`, which prints the active agy account's email,
-// tier, and saved profile name. Missing tier renders as "-" and a live login
-// with no matching saved profile renders as "(unsaved)". Current errors (for
-// example ErrNotSignedIn) propagate before any output is written.
+// tier, and saved profile name. Missing email or tier renders as "-" and a live
+// login with no matching saved profile renders as "(unsaved)". Current errors
+// (for example ErrNotSignedIn) propagate before any output is written.
 func newCurrentCmd(svc Service, out io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:   "current",
@@ -21,6 +21,10 @@ func newCurrentCmd(svc Service, out io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			email := cur.Email
+			if email == "" {
+				email = "-"
+			}
 			tier := cur.Tier
 			if tier == "" {
 				tier = "-"
@@ -29,7 +33,7 @@ func newCurrentCmd(svc Service, out io.Writer) *cobra.Command {
 			if profile == "" {
 				profile = "(unsaved)"
 			}
-			fmt.Fprintf(out, "Email:    %s\nTier:     %s\nSaved as: %s\n", cur.Email, tier, profile)
+			fmt.Fprintf(out, "Email:    %s\nTier:     %s\nSaved as: %s\n", email, tier, profile)
 			return nil
 		},
 	}

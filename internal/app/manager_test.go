@@ -136,11 +136,45 @@ func (m *fakeMarker) Delete() error {
 	return nil
 }
 
-func newTestManagerWithMarker() (*Manager, *fakeStore, *fakeMarker, *fakeRunner) {
+type fakeLocker struct {
+	locks     int
+	unlocks   int
+	held      bool
+	lockErr   error
+	unlockErr error
+	onUnlock  func()
+}
+
+func (l *fakeLocker) Lock(ctx context.Context) (func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if l.lockErr != nil {
+		return nil, l.lockErr
+	}
+	l.locks++
+	l.held = true
+	return func() error {
+		if l.onUnlock != nil {
+			l.onUnlock()
+		}
+		l.unlocks++
+		l.held = false
+		return l.unlockErr
+	}, nil
+}
+
+func newTestManagerWithLocker() (*Manager, *fakeStore, *fakeMarker, *fakeRunner, *fakeLocker) {
 	store := newFakeStore()
 	marker := &fakeMarker{present: true}
 	runner := &fakeRunner{store: store}
-	return New(store, marker, runner), store, marker, runner
+	locker := &fakeLocker{}
+	return New(store, marker, runner, locker), store, marker, runner, locker
+}
+
+func newTestManagerWithMarker() (*Manager, *fakeStore, *fakeMarker, *fakeRunner) {
+	m, store, marker, runner, _ := newTestManagerWithLocker()
+	return m, store, marker, runner
 }
 
 func newTestManager() (*Manager, *fakeStore, *fakeRunner) {
@@ -213,7 +247,7 @@ func TestListProfilesSorted(t *testing.T) {
 
 func TestSaveNotSignedIn(t *testing.T) {
 	m, _, _ := newTestManager()
-	if _, err := m.Save("work", false); !errors.Is(err, ErrNotSignedIn) {
+	if _, err := m.Save(context.Background(), "work", false); !errors.Is(err, ErrNotSignedIn) {
 		t.Fatalf("Save error = %v, want ErrNotSignedIn", err)
 	}
 }
@@ -223,7 +257,7 @@ func TestSaveStoresProfile(t *testing.T) {
 	raw := credJSON("a@example.com", "Pro", "one")
 	store.Set(agyService, agyUser, raw)
 
-	p, err := m.Save("work", false)
+	p, err := m.Save(context.Background(), "work", false)
 	if err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -241,7 +275,7 @@ func TestSaveRefusesExistingWithoutForce(t *testing.T) {
 	store.Set(agyService, agyUser, credJSON("new@example.com", "Pro", "new"))
 	store.Set(profileService, "work", credJSON("old@example.com", "Pro", "old"))
 
-	if _, err := m.Save("work", false); !errors.Is(err, ErrProfileExists) {
+	if _, err := m.Save(context.Background(), "work", false); !errors.Is(err, ErrProfileExists) {
 		t.Fatalf("Save error = %v, want ErrProfileExists", err)
 	}
 	got, _ := store.Get(profileService, "work")
@@ -249,7 +283,7 @@ func TestSaveRefusesExistingWithoutForce(t *testing.T) {
 		t.Fatalf("existing profile was modified: %q", got)
 	}
 
-	if _, err := m.Save("work", true); err != nil {
+	if _, err := m.Save(context.Background(), "work", true); err != nil {
 		t.Fatalf("Save --force: %v", err)
 	}
 	got, _ = store.Get(profileService, "work")
@@ -262,7 +296,7 @@ func TestSaveRejectsInvalidName(t *testing.T) {
 	m, store, _ := newTestManager()
 	store.Set(agyService, agyUser, credJSON("a@example.com", "Pro", "one"))
 	for _, name := range []string{"", "bad name", "-dash", "semi;colon"} {
-		if _, err := m.Save(name, false); err == nil {
+		if _, err := m.Save(context.Background(), name, false); err == nil {
 			t.Fatalf("Save(%q) succeeded, want error", name)
 		}
 	}
@@ -270,7 +304,7 @@ func TestSaveRejectsInvalidName(t *testing.T) {
 
 func TestUseNotFound(t *testing.T) {
 	m, _, _ := newTestManager()
-	if _, err := m.Use("missing"); !errors.Is(err, ErrProfileNotFound) {
+	if _, err := m.Use(context.Background(), "missing"); !errors.Is(err, ErrProfileNotFound) {
 		t.Fatalf("Use error = %v, want ErrProfileNotFound", err)
 	}
 }
@@ -282,7 +316,7 @@ func TestUseSwapsCredentialAndSyncsCurrent(t *testing.T) {
 	store.Set(profileService, "personal", credJSON("a@example.com", "Pro", "stale"))
 	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work-token"))
 
-	p, err := m.Use("work")
+	p, err := m.Use(context.Background(), "work")
 	if err != nil {
 		t.Fatalf("Use: %v", err)
 	}
@@ -304,7 +338,7 @@ func TestUseCreatesMarkerWhenSignedOut(t *testing.T) {
 	marker.present = false
 	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work-token"))
 
-	if _, err := m.Use("work"); err != nil {
+	if _, err := m.Use(context.Background(), "work"); err != nil {
 		t.Fatalf("Use: %v", err)
 	}
 	if !marker.present || marker.creates == 0 {
@@ -318,7 +352,7 @@ func TestUseAlreadyActiveUsesFreshCredential(t *testing.T) {
 	store.Set(agyService, agyUser, fresh)
 	store.Set(profileService, "personal", credJSON("a@example.com", "Pro", "stale"))
 
-	if _, err := m.Use("personal"); err != nil {
+	if _, err := m.Use(context.Background(), "personal"); err != nil {
 		t.Fatalf("Use: %v", err)
 	}
 	got, _ := store.Get(agyService, agyUser)
@@ -335,7 +369,7 @@ func TestUseWhenSignedOut(t *testing.T) {
 	m, store, _ := newTestManager()
 	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work-token"))
 
-	if _, err := m.Use("work"); err != nil {
+	if _, err := m.Use(context.Background(), "work"); err != nil {
 		t.Fatalf("Use: %v", err)
 	}
 	got, _ := store.Get(agyService, agyUser)
@@ -351,7 +385,7 @@ func TestUseRollsBackCredentialWhenMarkerCreateFails(t *testing.T) {
 	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work"))
 	marker.createErr = errors.New("read-only")
 
-	_, err := m.Use("work")
+	_, err := m.Use(context.Background(), "work")
 	if err == nil || !strings.Contains(err.Error(), "enable agy session") {
 		t.Fatalf("Use error = %v, want enable agy session", err)
 	}
@@ -367,7 +401,7 @@ func TestUseRollsBackCredentialWhenMarkerCreateFailsAndSignedOut(t *testing.T) {
 	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work"))
 	marker.createErr = errors.New("read-only")
 
-	_, err := m.Use("work")
+	_, err := m.Use(context.Background(), "work")
 	if err == nil || !strings.Contains(err.Error(), "enable agy session") {
 		t.Fatalf("Use error = %v, want enable agy session", err)
 	}
@@ -384,7 +418,7 @@ func TestUseRollsBackCredentialPreservingInconsistentSlot(t *testing.T) {
 	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work"))
 	marker.createErr = errors.New("read-only")
 
-	if _, err := m.Use("work"); err == nil {
+	if _, err := m.Use(context.Background(), "work"); err == nil {
 		t.Fatal("expected error")
 	}
 	got, getErr := store.Get(agyService, agyUser)
@@ -408,7 +442,7 @@ func TestUseJoinsMarkerAndRollbackErrors(t *testing.T) {
 		return nil
 	}
 
-	_, err := m.Use("work")
+	_, err := m.Use(context.Background(), "work")
 	if !errors.Is(err, markerErr) || !errors.Is(err, rollbackErr) {
 		t.Fatalf("Use error = %v, want marker and rollback errors", err)
 	}
@@ -849,5 +883,277 @@ func TestUsageDoesNotMutateWhenContextAlreadyCancelled(t *testing.T) {
 	}
 	if got, _ := store.Get(agyService, agyUser); got != original {
 		t.Fatalf("agy slot = %q, want original", got)
+	}
+}
+
+func TestUsageEmptyEmailNotMarkedActive(t *testing.T) {
+	m, store, runner := newTestManager()
+	original := credJSON("", "Pro", "live-empty")
+	saved := credJSON("", "Pro", "saved-empty")
+	refreshed := credJSON("", "Pro", "refreshed-empty")
+	store.Set(agyService, agyUser, original)
+	store.Set(profileService, "mystery", saved)
+	runner.usageFn = func() (agy.Usage, error) {
+		if err := store.Set(agyService, agyUser, refreshed); err != nil {
+			return agy.Usage{}, err
+		}
+		return agy.Usage{Status: "SUCCESS"}, nil
+	}
+
+	entries, err := m.Usage(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Usage: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	if entries[0].Active {
+		t.Fatal("empty id_token_email must not be marked Active")
+	}
+	if got, _ := store.Get(agyService, agyUser); got != original {
+		t.Fatalf("agy slot = %q, want original preserved", got)
+	}
+}
+
+func TestUsageIgnoresCorruptedRefreshedCredential(t *testing.T) {
+	t.Run("usage succeeds", func(t *testing.T) {
+		m, store, runner := newTestManager()
+		original := credJSON("work@example.com", "Pro", "good")
+		store.Set(agyService, agyUser, original)
+		store.Set(profileService, "work", original)
+		runner.usageFn = func() (agy.Usage, error) {
+			_ = store.Set(agyService, agyUser, "{corrupted")
+			return agy.Usage{Status: "SUCCESS"}, nil
+		}
+
+		entries, err := m.Usage(context.Background(), "work")
+		if err != nil {
+			t.Fatalf("Usage: %v", err)
+		}
+		if entries[0].Err == nil || !strings.Contains(entries[0].Err.Error(), "read refreshed credential") {
+			t.Fatalf("entry.Err = %v, want refreshed credential parse error", entries[0].Err)
+		}
+		if got, _ := store.Get(profileService, "work"); got != original {
+			t.Fatalf("saved profile corrupted: %q", got)
+		}
+		if got, _ := store.Get(agyService, agyUser); got != original {
+			t.Fatalf("restored live slot corrupted: %q", got)
+		}
+	})
+
+	t.Run("usage fails", func(t *testing.T) {
+		m, store, runner := newTestManager()
+		original := credJSON("work@example.com", "Pro", "good")
+		store.Set(profileService, "work", original)
+		usageErr := errors.New("agy crashed")
+		runner.usageFn = func() (agy.Usage, error) {
+			_ = store.Set(agyService, agyUser, "{corrupted")
+			return agy.Usage{}, usageErr
+		}
+
+		entries, err := m.Usage(context.Background(), "work")
+		if err != nil {
+			t.Fatalf("Usage: %v", err)
+		}
+		if !errors.Is(entries[0].Err, usageErr) {
+			t.Fatalf("entry.Err = %v, want %v", entries[0].Err, usageErr)
+		}
+		if got, _ := store.Get(profileService, "work"); got != original {
+			t.Fatalf("saved profile corrupted: %q", got)
+		}
+	})
+}
+
+func TestUsageSyncsRefreshedTokenAcrossDuplicateEmailProfiles(t *testing.T) {
+	m, store, runner := newTestManager()
+	stale := credJSON("same@example.com", "Pro", "stale")
+	refreshed := credJSON("same@example.com", "Pro", "refreshed")
+	store.Set(profileService, "alias-a", stale)
+	store.Set(profileService, "alias-b", stale)
+
+	var seen []string
+	runner.usageFn = func() (agy.Usage, error) {
+		got, _ := store.Get(agyService, agyUser)
+		seen = append(seen, got)
+		if len(seen) == 1 {
+			_ = store.Set(agyService, agyUser, refreshed)
+		}
+		return agy.Usage{Status: "SUCCESS"}, nil
+	}
+
+	entries, err := m.Usage(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Usage: %v", err)
+	}
+	if len(entries) != 2 || entries[0].Err != nil || entries[1].Err != nil {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if len(seen) != 2 || seen[1] != refreshed {
+		t.Fatalf("second profile used stale token: seen = %v", seen)
+	}
+	if got, _ := store.Get(profileService, "alias-a"); got != refreshed {
+		t.Fatalf("alias-a = %q, want refreshed", got)
+	}
+	if got, _ := store.Get(profileService, "alias-b"); got != refreshed {
+		t.Fatalf("alias-b = %q, want refreshed", got)
+	}
+}
+
+func TestUsageRestoreFailureJoinsErrors(t *testing.T) {
+	m, store, marker, runner := newTestManagerWithMarker()
+	original := credJSON("active@example.com", "Pro", "active")
+	work := credJSON("work@example.com", "Pro", "work")
+	store.Set(agyService, agyUser, original)
+	store.Set(profileService, "work", work)
+
+	restoreCredErr := errors.New("keyring write denied")
+	restoreMarkerErr := errors.New("marker chmod denied")
+	runner.usageFn = func() (agy.Usage, error) {
+		marker.createErr = restoreMarkerErr
+		store.setErr = func(service, _ string, secret string) error {
+			if service == agyService && secret == original {
+				return restoreCredErr
+			}
+			return nil
+		}
+		return agy.Usage{Status: "SUCCESS"}, nil
+	}
+
+	_, err := m.Usage(context.Background(), "work")
+	if !errors.Is(err, restoreCredErr) || !errors.Is(err, restoreMarkerErr) {
+		t.Fatalf("Usage error = %v, want both restore errors", err)
+	}
+}
+
+func TestLoginSyncsCurrentProfileBeforeLogout(t *testing.T) {
+	m, store, runner := newTestManager()
+	fresh := credJSON("old@example.com", "Pro", "fresh")
+	newRaw := credJSON("new@example.com", "Pro", "new")
+	store.Set(agyService, agyUser, fresh)
+	store.Set(profileService, "personal", credJSON("old@example.com", "Pro", "stale"))
+
+	runner.logoutFn = func() error {
+		synced, _ := store.Get(profileService, "personal")
+		if synced != fresh {
+			return fmt.Errorf("personal not synced before logout: %q", synced)
+		}
+		return store.Delete(agyService, agyUser)
+	}
+	runner.loginFn = func(_ bool) error {
+		return store.Set(agyService, agyUser, newRaw)
+	}
+
+	if _, err := m.Login(context.Background(), "work", false, false); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if got, _ := store.Get(profileService, "personal"); got != fresh {
+		t.Fatalf("personal = %q, want fresh", got)
+	}
+}
+
+func TestLoginContinuesWhenPreLogoutSyncFails(t *testing.T) {
+	m, store, runner := newTestManager()
+	newRaw := credJSON("new@example.com", "Pro", "new")
+	store.Set(agyService, agyUser, "{corrupted")
+	store.Set(profileService, "broken", "{also-corrupted")
+
+	runner.logoutFn = func() error {
+		return store.Delete(agyService, agyUser)
+	}
+	runner.loginFn = func(_ bool) error {
+		return store.Set(agyService, agyUser, newRaw)
+	}
+
+	p, err := m.Login(context.Background(), "work", false, false)
+	if err != nil {
+		t.Fatalf("Login blocked by corrupt pre-logout state: %v", err)
+	}
+	if p.Email != "new@example.com" {
+		t.Fatalf("profile = %+v, want new@example.com", p)
+	}
+	if got, _ := store.Get(profileService, "work"); got != newRaw {
+		t.Fatalf("saved profile = %q, want new credential", got)
+	}
+}
+
+func TestLoginRestoresPreviousOnPartialLogoutFailure(t *testing.T) {
+	m, store, marker, runner := newTestManagerWithMarker()
+	original := credJSON("old@example.com", "Pro", "old")
+	store.Set(agyService, agyUser, original)
+	logoutErr := errors.New("logout interrupted")
+	runner.logoutFn = func() error {
+		marker.present = false
+		_ = store.Delete(agyService, agyUser)
+		return logoutErr
+	}
+
+	_, err := m.Login(context.Background(), "work", false, false)
+	if !errors.Is(err, logoutErr) {
+		t.Fatalf("Login error = %v, want %v", err, logoutErr)
+	}
+	if !marker.present {
+		t.Fatal("marker was not restored after partial logout failure")
+	}
+	if got, _ := store.Get(agyService, agyUser); got != original {
+		t.Fatalf("agy slot = %q, want original restored", got)
+	}
+}
+
+func TestManagerLocksMutatingOperations(t *testing.T) {
+	m, store, _, runner, locker := newTestManagerWithLocker()
+	original := credJSON("a@example.com", "Pro", "orig")
+	store.Set(agyService, agyUser, original)
+	store.Set(profileService, "work", original)
+
+	restoredBeforeUnlock := false
+	locker.onUnlock = func() {
+		if got, err := store.Get(agyService, agyUser); err == nil && got == original {
+			restoredBeforeUnlock = true
+		}
+	}
+	runner.logoutFn = func() error { return store.Delete(agyService, agyUser) }
+	runner.loginFn = func(_ bool) error { return store.Set(agyService, agyUser, original) }
+	runner.usageFn = func() (agy.Usage, error) {
+		if !locker.held {
+			return agy.Usage{}, errors.New("lock not held during usage")
+		}
+		return agy.Usage{Status: "SUCCESS"}, nil
+	}
+
+	if _, err := m.Save(context.Background(), "copy", false); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := m.Use(context.Background(), "work"); err != nil {
+		t.Fatalf("Use: %v", err)
+	}
+	if _, err := m.Login(context.Background(), "relogin", false, false); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if entries, err := m.Usage(context.Background(), "work"); err != nil || entries[0].Err != nil {
+		t.Fatalf("Usage: entries=%+v err=%v", entries, err)
+	}
+	if locker.locks != 4 || locker.unlocks != 4 || locker.held {
+		t.Fatalf("lock counts = %d/%d held=%v, want 4/4 false", locker.locks, locker.unlocks, locker.held)
+	}
+	if !restoredBeforeUnlock {
+		t.Fatal("Usage did not restore live credential before unlocking")
+	}
+
+	lockErr := errors.New("lock unavailable")
+	locker.lockErr = lockErr
+	if _, err := m.Save(context.Background(), "blocked", false); !errors.Is(err, lockErr) {
+		t.Fatalf("Save lockErr = %v, want %v", err, lockErr)
+	}
+	if _, err := m.Use(context.Background(), "work"); !errors.Is(err, lockErr) {
+		t.Fatalf("Use lockErr = %v, want %v", err, lockErr)
+	}
+	if _, err := m.Login(context.Background(), "blocked", false, false); !errors.Is(err, lockErr) {
+		t.Fatalf("Login lockErr = %v, want %v", err, lockErr)
+	}
+	if _, err := m.Usage(context.Background(), "work"); !errors.Is(err, lockErr) {
+		t.Fatalf("Usage lockErr = %v, want %v", err, lockErr)
+	}
+	if _, err := store.Get(profileService, "blocked"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("Save mutated keyring despite lock error: %v", err)
 	}
 }
