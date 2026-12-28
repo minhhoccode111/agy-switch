@@ -77,7 +77,7 @@ type fakeRunner struct {
 	usageFn  func() (agy.Usage, error)
 }
 
-func (r *fakeRunner) Login(ctx context.Context, noBrowser bool) error {
+func (r *fakeRunner) Login(_ context.Context, noBrowser bool) error {
 	r.logins = append(r.logins, noBrowser)
 	if r.loginFn != nil {
 		return r.loginFn(noBrowser)
@@ -85,7 +85,7 @@ func (r *fakeRunner) Login(ctx context.Context, noBrowser bool) error {
 	return nil
 }
 
-func (r *fakeRunner) Logout(ctx context.Context) error {
+func (r *fakeRunner) Logout(_ context.Context) error {
 	r.logouts++
 	if r.logoutFn != nil {
 		return r.logoutFn()
@@ -401,7 +401,7 @@ func TestUseJoinsMarkerAndRollbackErrors(t *testing.T) {
 	markerErr := errors.New("marker denied")
 	rollbackErr := errors.New("rollback denied")
 	marker.createErr = markerErr
-	store.setErr = func(service, user, secret string) error {
+	store.setErr = func(service, _ string, secret string) error {
 		if service == agyService && secret == original {
 			return rollbackErr
 		}
@@ -453,7 +453,7 @@ func TestLoginSuccessSavesProfile(t *testing.T) {
 	runner.logoutFn = func() error {
 		return store.Delete(agyService, agyUser)
 	}
-	runner.loginFn = func(noBrowser bool) error {
+	runner.loginFn = func(_ bool) error {
 		return store.Set(agyService, agyUser, newRaw)
 	}
 
@@ -481,7 +481,7 @@ func TestLoginRestoresPreviousOnLoginFailure(t *testing.T) {
 	store.Set(agyService, agyUser, original)
 	loginErr := errors.New("oauth cancelled")
 	runner.logoutFn = func() error { return store.Delete(agyService, agyUser) }
-	runner.loginFn = func(noBrowser bool) error { return loginErr }
+	runner.loginFn = func(_ bool) error { return loginErr }
 
 	_, err := m.Login(context.Background(), "work", false, false)
 	if !errors.Is(err, loginErr) {
@@ -537,7 +537,7 @@ func TestLoginRestoresMarkerOnFailure(t *testing.T) {
 		marker.present = false
 		return store.Delete(agyService, agyUser)
 	}
-	runner.loginFn = func(noBrowser bool) error { return errors.New("failed") }
+	runner.loginFn = func(_ bool) error { return errors.New("failed") }
 
 	if _, err := m.Login(context.Background(), "work", false, false); err == nil {
 		t.Fatal("expected error")
@@ -556,7 +556,7 @@ func TestLoginWithoutPreviousLeavesSignedOutOnFailure(t *testing.T) {
 	runner.logoutFn = func() error {
 		return store.Delete(agyService, agyUser)
 	}
-	runner.loginFn = func(noBrowser bool) error { return errors.New("failed") }
+	runner.loginFn = func(_ bool) error { return errors.New("failed") }
 
 	if _, err := m.Login(context.Background(), "work", false, false); err == nil {
 		t.Fatal("expected error")
@@ -572,7 +572,7 @@ func TestLoginWithoutPreviousLeavesSignedOutOnFailure(t *testing.T) {
 func TestLoginSuccessEnsuresMarker(t *testing.T) {
 	m, store, marker, runner := newTestManagerWithMarker()
 	marker.present = false
-	runner.loginFn = func(noBrowser bool) error {
+	runner.loginFn = func(_ bool) error {
 		return store.Set(agyService, agyUser, credJSON("new@example.com", "Pro", "new"))
 	}
 
@@ -592,7 +592,7 @@ func TestLoginForceOverwritesProfile(t *testing.T) {
 		_ = store.Delete(agyService, agyUser)
 		return nil
 	}
-	runner.loginFn = func(noBrowser bool) error {
+	runner.loginFn = func(_ bool) error {
 		return store.Set(agyService, agyUser, newRaw)
 	}
 

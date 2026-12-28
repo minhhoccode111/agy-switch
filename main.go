@@ -1,3 +1,10 @@
+// Command agy-switch switches between saved agy accounts and checks their
+// quota by swapping credentials in the OS keyring.
+//
+// The binary is a thin wiring layer: session.DefaultMarker locates agy's
+// session marker, keyring.SystemStore backs the keyring.Store interface,
+// agy.NewExecRunner shells out to agy, and cmd.NewRootCmd builds the CLI on top
+// of the app.Manager constructed from those adapters.
 package main
 
 import (
@@ -17,8 +24,19 @@ import (
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
+// It defaults to "dev" for unversioned builds.
 var version = "dev"
 
+// main wires the production adapters, runs the CLI with a signal-aware
+// context, and maps failures to exit codes.
+//
+// SIGINT and SIGTERM cancel the context passed to commands. Manager.Usage uses
+// that context to stop swapping credentials and restore the originally active
+// agy login before returning; main exits 130 on cancellation, printing the
+// plain "interrupted" message when the cancellation was the only error or the
+// full error when cleanup produced additional details. Other failures print
+// "Error: <err>" and exit 1. A DefaultMarker failure aborts before running any
+// command.
 func main() {
 	marker, err := session.DefaultMarker()
 	if err != nil {

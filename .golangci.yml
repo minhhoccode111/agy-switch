@@ -1,0 +1,8 @@
+version: "2"
+
+# Revive's default rules include exported and package-comments, which enforce
+# doc comments on every exported symbol and package.
+linters:
+  default: none
+  enable:
+    - revive

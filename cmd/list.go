@@ -10,13 +10,19 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newListCmd builds `list` (alias `ls`), which prints saved profiles in a
+// NAME/EMAIL/TIER/ACTIVE table sorted by name. An empty store prints a save
+// hint instead of headers. The active row is marked with "*" by matching the
+// live login's email; ErrNotSignedIn is treated as "no active row", while other
+// Current errors abort. Missing email/tier cells render as "-". Tabwriter flush
+// errors are returned.
 func newListCmd(svc Service, out io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
 		Short:   "List saved accounts",
 		Aliases: []string{"ls"},
 		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(_ *cobra.Command, _ []string) error {
 			profiles, err := svc.ListProfiles()
 			if err != nil {
 				return err

@@ -67,5 +67,7 @@ Set `AGY_SWITCH_ACCESSIBLE=1` to use the accessible interactive picker mode.
 ```sh
 make test
 make vet
+make linter-golangci
+make format
 make build
 ```

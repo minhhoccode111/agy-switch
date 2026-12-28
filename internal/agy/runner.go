@@ -11,16 +11,50 @@ import (
 	"time"
 )
 
+// agy CLI execution — overview.
+//
+// ExecRunner is the only place that starts the external agy binary. It maps
+// Runner's three operations to agy subcommands:
+//
+//	Login   agy login [--no-browser]
+//	Logout  agy logout
+//	Usage   agy --no-server usage --json
+//
+// Interactive commands (login/logout) inherit the terminal streams configured
+// on ExecRunner; Usage captures stdout/stderr and enforces a per-call deadline
+// (Timeout, defaulting to 2 minutes via NewExecRunner) so a stalled network
+// call cannot wedge Manager.Usage's swap-and-restore loop. All commands run via
+// exec.CommandContext: cancellation kills the child and is surfaced as
+// context.Canceled or context.DeadlineExceeded instead of the generic killed
+// signal error.
+
+// defaultUsageTimeout bounds one `agy usage --json` invocation when the
+// ExecRunner was built by NewExecRunner. It leaves room for a network token
+// refresh while preventing a hung child from holding the active keyring slot.
 const defaultUsageTimeout = 2 * time.Minute
 
-// Runner executes agy commands.
+// Runner executes the agy CLI operations needed for account management.
+// Implementations must honor ctx cancellation; Manager.Usage relies on it to
+// stop swapping credentials and restore the original login.
 type Runner interface {
+	// Login runs agy's interactive login flow. noBrowser adds --no-browser for
+	// the code-paste flow instead of opening a browser.
 	Login(ctx context.Context, noBrowser bool) error
+	// Logout runs agy's logout flow, clearing its active login.
 	Logout(ctx context.Context) error
+	// Usage returns the parsed quota report for the currently active keyring
+	// credential. It must not prompt interactively.
 	Usage(ctx context.Context) (Usage, error)
 }
 
-// ExecRunner runs the real agy binary.
+// ExecRunner runs the real agy binary through os/exec.
+//
+// Fields:
+//   - Binary: executable name or path; empty defaults to "agy".
+//   - Stdin/Stdout/Stderr: streams for Login/Logout. NewExecRunner wires them
+//     to the current process's terminal; Usage buffers its own output.
+//   - Timeout: per-call limit for Usage; zero or negative disables the extra
+//     timeout and leaves only the caller's context deadline.
 type ExecRunner struct {
 	Binary  string
 	Stdin   io.Reader
@@ -29,7 +63,8 @@ type ExecRunner struct {
 	Timeout time.Duration
 }
 
-// NewExecRunner returns a runner wired to the current process's terminal.
+// NewExecRunner returns a runner wired to the current process's terminal, with
+// Binary set to "agy" and the default two-minute Usage timeout.
 func NewExecRunner() *ExecRunner {
 	return &ExecRunner{
 		Binary:  "agy",
@@ -40,6 +75,7 @@ func NewExecRunner() *ExecRunner {
 	}
 }
 
+// binary returns r.Binary, or "agy" when it is empty.
 func (r ExecRunner) binary() string {
 	if r.Binary == "" {
 		return "agy"
@@ -47,6 +83,12 @@ func (r ExecRunner) binary() string {
 	return r.Binary
 }
 
+// Login runs `agy login`, adding `--no-browser` when requested, with the
+// runner's terminal streams attached so the interactive browser or code-paste
+// flow works.
+//
+// Cancellation kills the child via ctx; if ctx is done the returned error wraps
+// ctx.Err(), otherwise it wraps the exec failure with an "agy login" prefix.
 func (r ExecRunner) Login(ctx context.Context, noBrowser bool) error {
 	args := []string{"login"}
 	if noBrowser {
@@ -65,6 +107,10 @@ func (r ExecRunner) Login(ctx context.Context, noBrowser bool) error {
 	return nil
 }
 
+// Logout runs `agy logout` with the runner's terminal streams attached.
+//
+// Cancellation kills the child via ctx; if ctx is done the returned error wraps
+// ctx.Err(), otherwise it wraps the exec failure with an "agy logout" prefix.
 func (r ExecRunner) Logout(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, r.binary(), "logout")
 	cmd.Stdin = r.Stdin
@@ -79,6 +125,14 @@ func (r ExecRunner) Logout(ctx context.Context) error {
 	return nil
 }
 
+// Usage runs `agy --no-server usage --json` with stdout/stderr captured and
+// parses the result with ParseUsage.
+//
+// If r.Timeout > 0 the call derives a deadline context from ctx. On failure the
+// returned error wraps ctx.Err() when the context expired or was canceled,
+// otherwise the exec error; trimmed stderr (falling back to stdout) is appended
+// as detail when present. Cancellation kills the child so Manager.Usage can
+// restore the active keyring slot promptly.
 func (r ExecRunner) Usage(ctx context.Context) (Usage, error) {
 	if r.Timeout > 0 {
 		var cancel context.CancelFunc

@@ -14,6 +14,21 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newUsageCmd builds `usage [name]`, which checks quota for the active account
+// by default (or a named profile, or every saved profile with -a/--all).
+//
+// Arguments and flags:
+//   - name alone: checks that saved profile; an empty name is rejected because
+//     Service.Usage treats the empty string as "all profiles".
+//   - no name and no --all: resolves the active profile via Service.Current.
+//     ErrNotSignedIn adds a --all hint; an active login with no matching saved
+//     profile returns a save hint so the command never silently checks other
+//     accounts.
+//   - --all with a name: rejected before calling Service.
+//
+// Results are written as a local-time table or indented JSON (--json). If any
+// entry carries a per-account error, output is still written and then a single
+// error listing the failed profile names is returned so main exits non-zero.
 func newUsageCmd(svc Service, out io.Writer) *cobra.Command {
 	var asJSON, all bool
 	cmd := &cobra.Command{
@@ -73,10 +88,16 @@ func newUsageCmd(svc Service, out io.Writer) *cobra.Command {
 	return cmd
 }
 
+// percent converts a 0..1 remaining fraction into a rounded whole percentage
+// for display and JSON's remaining_percent field.
 func percent(fraction float64) int {
 	return int(math.Round(fraction * 100))
 }
 
+// formatReset renders agy's raw reset timestamp for the table. Empty input maps
+// to "-"; RFC3339 timestamps are converted to the process's local timezone and
+// formatted "2006-01-02 15:04 MST"; unparseable values are returned verbatim
+// (tableCell sanitizes control characters before writing).
 func formatReset(raw string) string {
 	if raw == "" {
 		return "-"
@@ -88,12 +109,21 @@ func formatReset(raw string) string {
 	return t.Local().Format("2006-01-02 15:04 MST")
 }
 
+// tableCellReplacer collapses tab/newline/CR characters in table cells so
+// multi-line agy errors or unexpected reset strings cannot break tabwriter rows.
 var tableCellReplacer = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
 
+// tableCell sanitizes one text value for a tabwriter cell using
+// tableCellReplacer.
 func tableCell(s string) string {
 	return tableCellReplacer.Replace(s)
 }
 
+// writeUsageTable renders entries as a tabwriter table with columns ACCOUNT,
+// EMAIL, GROUP, WINDOW, REMAINING, RESETS. It prints one row per bucket, one
+// placeholder row for groups without buckets or accounts without groups, and a
+// single ERROR row (in the GROUP column) for entries with Err set. All dynamic
+// text cells pass through tableCell; tabwriter flush errors are returned.
 func writeUsageTable(out io.Writer, entries []app.UsageEntry) error {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ACCOUNT\tEMAIL\tGROUP\tWINDOW\tREMAINING\tRESETS")
@@ -130,10 +160,19 @@ func writeUsageTable(out io.Writer, entries []app.UsageEntry) error {
 	return tw.Flush()
 }
 
+// usageJSONOutput is the top-level schema for `usage --json`: always an object
+// with an "accounts" array (empty slice encodes as [] rather than null).
 type usageJSONOutput struct {
 	Accounts []usageJSONAccount `json:"accounts"`
 }
 
+// usageJSONAccount is one account in the JSON report.
+//
+// Fields:
+//   - Name/Email/Tier: profile identity; tier is omitted when empty.
+//   - Active: whether this profile matched the active login before the check.
+//   - Error: per-account failure text; omitted on success.
+//   - Groups: quota groups; omitted when empty or on failure with no usage data.
 type usageJSONAccount struct {
 	Name   string           `json:"name"`
 	Email  string           `json:"email"`
@@ -143,11 +182,26 @@ type usageJSONAccount struct {
 	Groups []usageJSONGroup `json:"groups,omitempty"`
 }
 
+// usageJSONGroup is one model group in the JSON report.
+//
+// Fields:
+//   - Name: agy group name.
+//   - Buckets: quota windows in agy's order.
 type usageJSONGroup struct {
 	Name    string            `json:"name"`
 	Buckets []usageJSONBucket `json:"buckets"`
 }
 
+// usageJSONBucket is one quota window in the JSON report.
+//
+// Fields:
+//   - ID: agy bucket identifier.
+//   - Name: optional bucket label; omitted when empty.
+//   - Window: agy window label (e.g. "weekly", "5h").
+//   - RemainingPercent: rounded percentage derived from RemainingFraction.
+//   - RemainingFraction: raw 0..1 remaining fraction from agy.
+//   - ResetTime: raw agy RFC3339 timestamp, preserved verbatim (not localized);
+//     omitted when empty.
 type usageJSONBucket struct {
 	ID                string  `json:"id"`
 	Name              string  `json:"name,omitempty"`
@@ -157,6 +211,10 @@ type usageJSONBucket struct {
 	ResetTime         string  `json:"reset_time,omitempty"`
 }
 
+// writeUsageJSON encodes entries as indented JSON matching usageJSONOutput.
+// Entries keep their input order, per-account errors become the Error string,
+// and reset times are copied raw instead of being localized like the table.
+// The JSON encoder appends a trailing newline.
 func writeUsageJSON(out io.Writer, entries []app.UsageEntry) error {
 	doc := usageJSONOutput{Accounts: make([]usageJSONAccount, 0, len(entries))}
 	for _, e := range entries {

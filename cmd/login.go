@@ -7,6 +7,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newLoginCmd builds `login <name>`, which delegates to Service.Login with the
+// command context (so cancellation can kill agy and trigger rollback) and prints
+// the saved profile summary. --no-browser selects agy's code-paste flow; --force
+// allows replacing an existing saved name.
 func newLoginCmd(svc Service, out io.Writer) *cobra.Command {
 	var noBrowser, force bool
 	cmd := &cobra.Command{

@@ -113,15 +113,10 @@ func (p *fakePicker) Pick(title string, options []ui.Option) (string, error) {
 
 func runCmd(t *testing.T, svc *fakeService, picker *fakePicker, args ...string) (string, error) {
 	t.Helper()
-	return runCmdContext(t, context.Background(), svc, picker, args...)
-}
-
-func runCmdContext(t *testing.T, ctx context.Context, svc *fakeService, picker *fakePicker, args ...string) (string, error) {
-	t.Helper()
 	var out bytes.Buffer
 	root := NewRootCmd(svc, picker, &out, "1.2.3")
 	root.SetArgs(args)
-	err := root.ExecuteContext(ctx)
+	err := root.Execute()
 	return out.String(), err
 }
 
@@ -533,13 +528,21 @@ func TestCommandsPropagateContext(t *testing.T) {
 		loginProfile: app.Profile{Name: "work", Email: "w@example.com"},
 		usageEntries: []app.UsageEntry{{Name: "work", Email: "w@example.com"}},
 	}
-	if _, err := runCmdContext(t, ctx, svc, &fakePicker{}, "login", "work"); err != nil {
+
+	var loginOut bytes.Buffer
+	loginRoot := NewRootCmd(svc, &fakePicker{}, &loginOut, "1.2.3")
+	loginRoot.SetArgs([]string{"login", "work"})
+	if err := loginRoot.ExecuteContext(ctx); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	if svc.loginCtx != ctx {
 		t.Fatal("login command did not pass root context to service")
 	}
-	if _, err := runCmdContext(t, ctx, svc, &fakePicker{}, "usage", "--all"); err != nil {
+
+	var usageOut bytes.Buffer
+	usageRoot := NewRootCmd(svc, &fakePicker{}, &usageOut, "1.2.3")
+	usageRoot.SetArgs([]string{"usage", "--all"})
+	if err := usageRoot.ExecuteContext(ctx); err != nil {
 		t.Fatalf("usage: %v", err)
 	}
 	if svc.usageCtx != ctx {
