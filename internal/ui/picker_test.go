@@ -28,3 +28,25 @@ func TestHuhPickerSelectsValue(t *testing.T) {
 		t.Fatalf("output missing options: %q", text)
 	}
 }
+
+func TestHuhPickerAccessibleMode(t *testing.T) {
+	t.Setenv("AGY_SWITCH_ACCESSIBLE", "")
+	if (HuhPicker{}).accessible() {
+		t.Fatal("accessible mode should be off by default")
+	}
+	if !(HuhPicker{Accessible: true}).accessible() {
+		t.Fatal("Accessible field should enable accessible mode")
+	}
+	for _, value := range []string{"1", "true", "TRUE"} {
+		t.Setenv("AGY_SWITCH_ACCESSIBLE", value)
+		if !(HuhPicker{}).accessible() {
+			t.Fatalf("AGY_SWITCH_ACCESSIBLE=%q should enable accessible mode", value)
+		}
+	}
+	for _, value := range []string{"0", "false", "bogus"} {
+		t.Setenv("AGY_SWITCH_ACCESSIBLE", value)
+		if (HuhPicker{}).accessible() {
+			t.Fatalf("AGY_SWITCH_ACCESSIBLE=%q should not enable accessible mode", value)
+		}
+	}
+}

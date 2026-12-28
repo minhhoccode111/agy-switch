@@ -8,9 +8,19 @@ import (
 )
 
 func TestDefaultMarkerPath(t *testing.T) {
-	m := DefaultMarker()
+	m, err := DefaultMarker()
+	if err != nil {
+		t.Fatalf("DefaultMarker: %v", err)
+	}
 	if !strings.HasSuffix(filepath.ToSlash(m.Path), "/.gemini/antigravity-unified-session") {
 		t.Fatalf("DefaultMarker path = %q", m.Path)
+	}
+}
+
+func TestDefaultMarkerFailsWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	if _, err := DefaultMarker(); err == nil {
+		t.Fatal("DefaultMarker should fail when home directory is unavailable")
 	}
 }
 

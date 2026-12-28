@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -16,7 +17,8 @@ func credJSON(email, tier, token string) string {
 }
 
 type fakeStore struct {
-	data map[string]map[string]string
+	data   map[string]map[string]string
+	setErr func(service, user, secret string) error
 }
 
 func newFakeStore() *fakeStore {
@@ -33,6 +35,11 @@ func (s *fakeStore) Get(service, user string) (string, error) {
 }
 
 func (s *fakeStore) Set(service, user, secret string) error {
+	if s.setErr != nil {
+		if err := s.setErr(service, user, secret); err != nil {
+			return err
+		}
+	}
 	if s.data[service] == nil {
 		s.data[service] = map[string]string{}
 	}
@@ -64,12 +71,13 @@ type fakeRunner struct {
 	logins   []bool
 	logouts  int
 	usages   int
+	usageCtx context.Context
 	loginFn  func(noBrowser bool) error
 	logoutFn func() error
 	usageFn  func() (agy.Usage, error)
 }
 
-func (r *fakeRunner) Login(noBrowser bool) error {
+func (r *fakeRunner) Login(ctx context.Context, noBrowser bool) error {
 	r.logins = append(r.logins, noBrowser)
 	if r.loginFn != nil {
 		return r.loginFn(noBrowser)
@@ -77,7 +85,7 @@ func (r *fakeRunner) Login(noBrowser bool) error {
 	return nil
 }
 
-func (r *fakeRunner) Logout() error {
+func (r *fakeRunner) Logout(ctx context.Context) error {
 	r.logouts++
 	if r.logoutFn != nil {
 		return r.logoutFn()
@@ -85,8 +93,9 @@ func (r *fakeRunner) Logout() error {
 	return nil
 }
 
-func (r *fakeRunner) Usage() (agy.Usage, error) {
+func (r *fakeRunner) Usage(ctx context.Context) (agy.Usage, error) {
 	r.usages++
+	r.usageCtx = ctx
 	if r.usageFn != nil {
 		return r.usageFn()
 	}
@@ -335,6 +344,76 @@ func TestUseWhenSignedOut(t *testing.T) {
 	}
 }
 
+func TestUseRollsBackCredentialWhenMarkerCreateFails(t *testing.T) {
+	m, store, marker, _ := newTestManagerWithMarker()
+	original := credJSON("a@example.com", "Pro", "orig")
+	store.Set(agyService, agyUser, original)
+	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work"))
+	marker.createErr = errors.New("read-only")
+
+	_, err := m.Use("work")
+	if err == nil || !strings.Contains(err.Error(), "enable agy session") {
+		t.Fatalf("Use error = %v, want enable agy session", err)
+	}
+	got, getErr := store.Get(agyService, agyUser)
+	if getErr != nil || got != original {
+		t.Fatalf("agy slot = %q, %v; want restored original", got, getErr)
+	}
+}
+
+func TestUseRollsBackCredentialWhenMarkerCreateFailsAndSignedOut(t *testing.T) {
+	m, store, marker, _ := newTestManagerWithMarker()
+	marker.present = false
+	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work"))
+	marker.createErr = errors.New("read-only")
+
+	_, err := m.Use("work")
+	if err == nil || !strings.Contains(err.Error(), "enable agy session") {
+		t.Fatalf("Use error = %v, want enable agy session", err)
+	}
+	if _, getErr := store.Get(agyService, agyUser); !errors.Is(getErr, keyring.ErrNotFound) {
+		t.Fatalf("agy slot should be cleared, got err %v", getErr)
+	}
+}
+
+func TestUseRollsBackCredentialPreservingInconsistentSlot(t *testing.T) {
+	m, store, marker, _ := newTestManagerWithMarker()
+	original := credJSON("a@example.com", "Pro", "orig")
+	store.Set(agyService, agyUser, original)
+	marker.present = false
+	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work"))
+	marker.createErr = errors.New("read-only")
+
+	if _, err := m.Use("work"); err == nil {
+		t.Fatal("expected error")
+	}
+	got, getErr := store.Get(agyService, agyUser)
+	if getErr != nil || got != original {
+		t.Fatalf("agy slot = %q, %v; want original keyring value preserved", got, getErr)
+	}
+}
+
+func TestUseJoinsMarkerAndRollbackErrors(t *testing.T) {
+	m, store, marker, _ := newTestManagerWithMarker()
+	original := credJSON("a@example.com", "Pro", "orig")
+	store.Set(agyService, agyUser, original)
+	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work"))
+	markerErr := errors.New("marker denied")
+	rollbackErr := errors.New("rollback denied")
+	marker.createErr = markerErr
+	store.setErr = func(service, user, secret string) error {
+		if service == agyService && secret == original {
+			return rollbackErr
+		}
+		return nil
+	}
+
+	_, err := m.Use("work")
+	if !errors.Is(err, markerErr) || !errors.Is(err, rollbackErr) {
+		t.Fatalf("Use error = %v, want marker and rollback errors", err)
+	}
+}
+
 func TestRemove(t *testing.T) {
 	m, store, _ := newTestManager()
 	store.Set(profileService, "work", credJSON("b@example.com", "Pro", "work-token"))
@@ -356,7 +435,7 @@ func TestLoginRefusesExistingWithoutForceBeforeLoggingOut(t *testing.T) {
 	store.Set(agyService, agyUser, original)
 	store.Set(profileService, "work", credJSON("existing@example.com", "Pro", "existing"))
 
-	if _, err := m.Login("work", false, false); !errors.Is(err, ErrProfileExists) {
+	if _, err := m.Login(context.Background(), "work", false, false); !errors.Is(err, ErrProfileExists) {
 		t.Fatalf("Login error = %v, want ErrProfileExists", err)
 	}
 	if runner.logouts != 0 || len(runner.logins) != 0 {
@@ -378,7 +457,7 @@ func TestLoginSuccessSavesProfile(t *testing.T) {
 		return store.Set(agyService, agyUser, newRaw)
 	}
 
-	p, err := m.Login("work", true, false)
+	p, err := m.Login(context.Background(), "work", true, false)
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -404,7 +483,7 @@ func TestLoginRestoresPreviousOnLoginFailure(t *testing.T) {
 	runner.logoutFn = func() error { return store.Delete(agyService, agyUser) }
 	runner.loginFn = func(noBrowser bool) error { return loginErr }
 
-	_, err := m.Login("work", false, false)
+	_, err := m.Login(context.Background(), "work", false, false)
 	if !errors.Is(err, loginErr) {
 		t.Fatalf("Login error = %v, want %v", err, loginErr)
 	}
@@ -422,7 +501,7 @@ func TestLoginRestoresPreviousWhenNoCredentialAppears(t *testing.T) {
 	store.Set(agyService, agyUser, original)
 	runner.logoutFn = func() error { return store.Delete(agyService, agyUser) }
 
-	_, err := m.Login("work", false, false)
+	_, err := m.Login(context.Background(), "work", false, false)
 	if err == nil {
 		t.Fatal("expected error when login produced no credential")
 	}
@@ -438,7 +517,7 @@ func TestLoginLogoutFailureAborts(t *testing.T) {
 	logoutErr := errors.New("logout failed")
 	runner.logoutFn = func() error { return logoutErr }
 
-	_, err := m.Login("work", false, false)
+	_, err := m.Login(context.Background(), "work", false, false)
 	if !errors.Is(err, logoutErr) {
 		t.Fatalf("Login error = %v, want %v", err, logoutErr)
 	}
@@ -460,7 +539,7 @@ func TestLoginRestoresMarkerOnFailure(t *testing.T) {
 	}
 	runner.loginFn = func(noBrowser bool) error { return errors.New("failed") }
 
-	if _, err := m.Login("work", false, false); err == nil {
+	if _, err := m.Login(context.Background(), "work", false, false); err == nil {
 		t.Fatal("expected error")
 	}
 	if !marker.present {
@@ -479,7 +558,7 @@ func TestLoginWithoutPreviousLeavesSignedOutOnFailure(t *testing.T) {
 	}
 	runner.loginFn = func(noBrowser bool) error { return errors.New("failed") }
 
-	if _, err := m.Login("work", false, false); err == nil {
+	if _, err := m.Login(context.Background(), "work", false, false); err == nil {
 		t.Fatal("expected error")
 	}
 	if _, err := store.Get(agyService, agyUser); !errors.Is(err, keyring.ErrNotFound) {
@@ -497,7 +576,7 @@ func TestLoginSuccessEnsuresMarker(t *testing.T) {
 		return store.Set(agyService, agyUser, credJSON("new@example.com", "Pro", "new"))
 	}
 
-	if _, err := m.Login("work", false, false); err != nil {
+	if _, err := m.Login(context.Background(), "work", false, false); err != nil {
 		t.Fatalf("Login: %v", err)
 	}
 	if !marker.present {
@@ -517,7 +596,7 @@ func TestLoginForceOverwritesProfile(t *testing.T) {
 		return store.Set(agyService, agyUser, newRaw)
 	}
 
-	if _, err := m.Login("work", false, true); err != nil {
+	if _, err := m.Login(context.Background(), "work", false, true); err != nil {
 		t.Fatalf("Login --force: %v", err)
 	}
 	if got, _ := store.Get(profileService, "work"); got != newRaw {
@@ -527,14 +606,14 @@ func TestLoginForceOverwritesProfile(t *testing.T) {
 
 func TestUsageNoProfiles(t *testing.T) {
 	m, _, _ := newTestManager()
-	if _, err := m.Usage(""); !errors.Is(err, ErrNoProfiles) {
+	if _, err := m.Usage(context.Background(), ""); !errors.Is(err, ErrNoProfiles) {
 		t.Fatalf("Usage error = %v, want ErrNoProfiles", err)
 	}
 }
 
 func TestUsageUnknownProfile(t *testing.T) {
 	m, _, _ := newTestManager()
-	if _, err := m.Usage("missing"); !errors.Is(err, ErrProfileNotFound) {
+	if _, err := m.Usage(context.Background(), "missing"); !errors.Is(err, ErrProfileNotFound) {
 		t.Fatalf("Usage error = %v, want ErrProfileNotFound", err)
 	}
 }
@@ -553,7 +632,7 @@ func TestUsageChecksAllProfilesAndRestoresCurrent(t *testing.T) {
 		return agy.Usage{Status: "SUCCESS", Groups: []agy.UsageGroup{{Name: "G"}}}, nil
 	}
 
-	entries, err := m.Usage("")
+	entries, err := m.Usage(context.Background(), "")
 	if err != nil {
 		t.Fatalf("Usage: %v", err)
 	}
@@ -581,7 +660,7 @@ func TestUsageNamedProfileOnly(t *testing.T) {
 	store.Set(profileService, "personal", credJSON("active@example.com", "Pro", "active"))
 	store.Set(profileService, "work", credJSON("work@example.com", "Pro", "work"))
 
-	entries, err := m.Usage("work")
+	entries, err := m.Usage(context.Background(), "work")
 	if err != nil {
 		t.Fatalf("Usage: %v", err)
 	}
@@ -607,7 +686,7 @@ func TestUsageSyncsRefreshedTokenBackToProfile(t *testing.T) {
 		return agy.Usage{Status: "SUCCESS"}, nil
 	}
 
-	if _, err := m.Usage("work"); err != nil {
+	if _, err := m.Usage(context.Background(), "work"); err != nil {
 		t.Fatalf("Usage: %v", err)
 	}
 	if got, _ := store.Get(profileService, "work"); got != refreshed {
@@ -631,7 +710,7 @@ func TestUsageRestoresRefreshedTokenForActiveAccount(t *testing.T) {
 		return agy.Usage{Status: "SUCCESS"}, nil
 	}
 
-	if _, err := m.Usage(""); err != nil {
+	if _, err := m.Usage(context.Background(), ""); err != nil {
 		t.Fatalf("Usage: %v", err)
 	}
 	if got, _ := store.Get(profileService, "personal"); got != refreshed {
@@ -653,7 +732,7 @@ func TestUsageTemporarilyCreatesMarkerAndRestoresAbsence(t *testing.T) {
 		return agy.Usage{Status: "SUCCESS"}, nil
 	}
 
-	entries, err := m.Usage("work")
+	entries, err := m.Usage(context.Background(), "work")
 	if err != nil {
 		t.Fatalf("Usage: %v", err)
 	}
@@ -681,7 +760,7 @@ func TestUsagePreservesInconsistentKeyringWithoutMarker(t *testing.T) {
 		return agy.Usage{Status: "SUCCESS"}, nil
 	}
 
-	entries, err := m.Usage("")
+	entries, err := m.Usage(context.Background(), "")
 	if err != nil {
 		t.Fatalf("Usage: %v", err)
 	}
@@ -709,7 +788,7 @@ func TestUsageContinuesAfterOneAccountFails(t *testing.T) {
 		return agy.Usage{Status: "SUCCESS"}, nil
 	}
 
-	entries, err := m.Usage("")
+	entries, err := m.Usage(context.Background(), "")
 	if err != nil {
 		t.Fatalf("Usage returned setup error: %v", err)
 	}
@@ -718,5 +797,57 @@ func TestUsageContinuesAfterOneAccountFails(t *testing.T) {
 	}
 	if entries[0].Err == nil || entries[1].Err != nil {
 		t.Fatalf("entry errors = %v, %v", entries[0].Err, entries[1].Err)
+	}
+}
+
+func TestUsageStopsAndRestoresWhenContextCancelled(t *testing.T) {
+	m, store, runner := newTestManager()
+	original := credJSON("active@example.com", "Pro", "active")
+	store.Set(agyService, agyUser, original)
+	store.Set(profileService, "personal", credJSON("active@example.com", "Pro", "active"))
+	store.Set(profileService, "work", credJSON("work@example.com", "Pro", "work"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runner.usageFn = func() (agy.Usage, error) {
+		cancel()
+		return agy.Usage{Status: "SUCCESS"}, nil
+	}
+
+	entries, err := m.Usage(ctx, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Usage error = %v, want context.Canceled", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	if runner.usages != 1 {
+		t.Fatalf("usages = %d, want 1 (stop after cancellation)", runner.usages)
+	}
+	if runner.usageCtx != ctx {
+		t.Fatal("Usage did not pass the caller context to the runner")
+	}
+	if got, _ := store.Get(agyService, agyUser); got != original {
+		t.Fatalf("agy slot = %q, want original restored", got)
+	}
+}
+
+func TestUsageDoesNotMutateWhenContextAlreadyCancelled(t *testing.T) {
+	m, store, runner := newTestManager()
+	original := credJSON("active@example.com", "Pro", "active")
+	store.Set(agyService, agyUser, original)
+	store.Set(profileService, "work", credJSON("work@example.com", "Pro", "work"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := m.Usage(ctx, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Usage error = %v, want context.Canceled", err)
+	}
+	if runner.usages != 0 {
+		t.Fatalf("usages = %d, want 0", runner.usages)
+	}
+	if got, _ := store.Get(agyService, agyUser); got != original {
+		t.Fatalf("agy slot = %q, want original", got)
 	}
 }

@@ -4,6 +4,8 @@ package ui
 import (
 	"errors"
 	"io"
+	"os"
+	"strconv"
 
 	"github.com/charmbracelet/huh"
 )
@@ -29,6 +31,14 @@ type HuhPicker struct {
 	Out        io.Writer
 }
 
+func (p HuhPicker) accessible() bool {
+	if p.Accessible {
+		return true
+	}
+	enabled, err := strconv.ParseBool(os.Getenv("AGY_SWITCH_ACCESSIBLE"))
+	return err == nil && enabled
+}
+
 // Pick shows a select prompt and returns the chosen option's value.
 func (p HuhPicker) Pick(title string, options []Option) (string, error) {
 	var selected string
@@ -44,7 +54,7 @@ func (p HuhPicker) Pick(title string, options []Option) (string, error) {
 				Value(&selected),
 		),
 	)
-	if p.Accessible {
+	if p.accessible() {
 		form.WithAccessible(true)
 	}
 	if p.In != nil {

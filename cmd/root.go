@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,9 +18,9 @@ type Service interface {
 	ListProfiles() ([]app.Profile, error)
 	Save(name string, force bool) (app.Profile, error)
 	Use(name string) (app.Profile, error)
-	Login(name string, noBrowser, force bool) (app.Profile, error)
+	Login(ctx context.Context, name string, noBrowser, force bool) (app.Profile, error)
 	Remove(name string) error
-	Usage(name string) ([]app.UsageEntry, error)
+	Usage(ctx context.Context, name string) ([]app.UsageEntry, error)
 }
 
 // NewRootCmd builds the agy-switch command tree.

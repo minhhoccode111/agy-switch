@@ -26,6 +26,9 @@ func newUsageCmd(svc Service, out io.Writer) *cobra.Command {
 			}
 			name := ""
 			if len(args) == 1 {
+				if args[0] == "" {
+					return errors.New("account name cannot be empty")
+				}
 				name = args[0]
 			} else if !all {
 				cur, err := svc.Current()
@@ -40,7 +43,7 @@ func newUsageCmd(svc Service, out io.Writer) *cobra.Command {
 				}
 				name = cur.ProfileName
 			}
-			entries, err := svc.Usage(name)
+			entries, err := svc.Usage(cmd.Context(), name)
 			if err != nil {
 				return err
 			}
@@ -85,34 +88,42 @@ func formatReset(raw string) string {
 	return t.Local().Format("2006-01-02 15:04 MST")
 }
 
+var tableCellReplacer = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
+
+func tableCell(s string) string {
+	return tableCellReplacer.Replace(s)
+}
+
 func writeUsageTable(out io.Writer, entries []app.UsageEntry) error {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ACCOUNT\tEMAIL\tGROUP\tWINDOW\tREMAINING\tRESETS")
 	for _, e := range entries {
-		email := e.Email
+		name := tableCell(e.Name)
+		email := tableCell(e.Email)
 		if email == "" {
 			email = "-"
 		}
 		if e.Err != nil {
-			fmt.Fprintf(tw, "%s\t%s\tERROR\t-\t-\t%s\n", e.Name, email, e.Err)
+			fmt.Fprintf(tw, "%s\t%s\tERROR\t-\t-\t%s\n", name, email, tableCell(e.Err.Error()))
 			continue
 		}
 		if len(e.Usage.Groups) == 0 {
-			fmt.Fprintf(tw, "%s\t%s\t-\t-\t-\t-\n", e.Name, email)
+			fmt.Fprintf(tw, "%s\t%s\t-\t-\t-\t-\n", name, email)
 			continue
 		}
 		for _, g := range e.Usage.Groups {
+			groupName := tableCell(g.Name)
 			if len(g.Buckets) == 0 {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t-\t-\t-\n", e.Name, email, g.Name)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t-\t-\t-\n", name, email, groupName)
 				continue
 			}
 			for _, b := range g.Buckets {
-				window := b.Window
+				window := tableCell(b.Window)
 				if window == "" {
 					window = "-"
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d%%\t%s\n",
-					e.Name, email, g.Name, window, percent(b.RemainingFraction), formatReset(b.ResetTime))
+					name, email, groupName, window, percent(b.RemainingFraction), tableCell(formatReset(b.ResetTime)))
 			}
 		}
 	}

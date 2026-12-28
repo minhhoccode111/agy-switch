@@ -14,7 +14,7 @@ func newLoginCmd(svc Service, out io.Writer) *cobra.Command {
 		Short: "Sign in to an account through agy and save it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := svc.Login(args[0], noBrowser, force)
+			p, err := svc.Login(cmd.Context(), args[0], noBrowser, force)
 			if err != nil {
 				return err
 			}

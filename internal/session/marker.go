@@ -4,6 +4,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -14,12 +15,15 @@ type FileMarker struct {
 }
 
 // DefaultMarker returns the marker at agy's default location.
-func DefaultMarker() FileMarker {
+func DefaultMarker() (FileMarker, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		home = os.Getenv("HOME")
+		return FileMarker{}, fmt.Errorf("determine home directory: %w", err)
 	}
-	return FileMarker{Path: filepath.Join(home, ".gemini", "antigravity-unified-session")}
+	if home == "" {
+		return FileMarker{}, errors.New("determine home directory: empty home directory")
+	}
+	return FileMarker{Path: filepath.Join(home, ".gemini", "antigravity-unified-session")}, nil
 }
 
 // Present reports whether the marker file exists.

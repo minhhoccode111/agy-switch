@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -228,11 +229,36 @@ func (m *Manager) Use(name string) (Profile, error) {
 	if err != nil {
 		return Profile{}, err
 	}
+
+	prevRaw, prevErr := m.store.Get(agyService, agyUser)
+	hadPrev := prevErr == nil
+	if prevErr != nil && !errors.Is(prevErr, keyring.ErrNotFound) {
+		return Profile{}, fmt.Errorf("read agy credential: %w", prevErr)
+	}
+	markerPresent, err := m.marker.Present()
+	if err != nil {
+		return Profile{}, fmt.Errorf("check agy session: %w", err)
+	}
+
 	if err := m.store.Set(agyService, agyUser, target.raw); err != nil {
 		return Profile{}, fmt.Errorf("switch agy account: %w", err)
 	}
 	if err := m.marker.Create(); err != nil {
-		return Profile{}, fmt.Errorf("enable agy session: %w", err)
+		base := fmt.Errorf("enable agy session: %w", err)
+		var rollbackErrs []error
+		if hadPrev {
+			if rerr := m.store.Set(agyService, agyUser, prevRaw); rerr != nil {
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("restore previous agy credential: %w", rerr))
+			}
+		} else if derr := m.store.Delete(agyService, agyUser); derr != nil && !errors.Is(derr, keyring.ErrNotFound) {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("clear agy credential: %w", derr))
+		}
+		if !markerPresent {
+			if derr := m.marker.Delete(); derr != nil {
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("clear agy session: %w", derr))
+			}
+		}
+		return Profile{}, errors.Join(append([]error{base}, rollbackErrs...)...)
 	}
 	return target, nil
 }
@@ -275,7 +301,7 @@ func (m *Manager) restoreLogin(hadBackup bool, backup string, hadMarker bool) er
 
 // Login signs in through agy and saves the resulting account under name.
 // If login fails, the previous agy credential is restored.
-func (m *Manager) Login(name string, noBrowser, force bool) (Profile, error) {
+func (m *Manager) Login(ctx context.Context, name string, noBrowser, force bool) (Profile, error) {
 	if err := validateName(name); err != nil {
 		return Profile{}, err
 	}
@@ -295,10 +321,10 @@ func (m *Manager) Login(name string, noBrowser, force bool) (Profile, error) {
 		return Profile{}, fmt.Errorf("check agy session: %w", err)
 	}
 
-	if err := m.runner.Logout(); err != nil {
+	if err := m.runner.Logout(ctx); err != nil {
 		return Profile{}, err
 	}
-	if err := m.runner.Login(noBrowser); err != nil {
+	if err := m.runner.Login(ctx, noBrowser); err != nil {
 		if rerr := m.restoreLogin(hadBackup, backup, markerPresent); rerr != nil {
 			return Profile{}, errors.Join(err, rerr)
 		}
@@ -336,7 +362,10 @@ func (m *Manager) Login(name string, noBrowser, force bool) (Profile, error) {
 
 // Usage checks quota for one saved account, or all of them when name is
 // empty. The originally active agy credential is always restored.
-func (m *Manager) Usage(name string) (entries []UsageEntry, err error) {
+func (m *Manager) Usage(ctx context.Context, name string) (entries []UsageEntry, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	origRaw, origErr := m.store.Get(agyService, agyUser)
 	hadKeyring := origErr == nil
 	if origErr != nil && !errors.Is(origErr, keyring.ErrNotFound) {
@@ -416,6 +445,9 @@ func (m *Manager) Usage(name string) (entries []UsageEntry, err error) {
 	}
 
 	for _, target := range targets {
+		if err := ctx.Err(); err != nil {
+			return entries, err
+		}
 		entry := UsageEntry{
 			Name:   target.Name,
 			Email:  target.Email,
@@ -427,7 +459,7 @@ func (m *Manager) Usage(name string) (entries []UsageEntry, err error) {
 			entries = append(entries, entry)
 			continue
 		}
-		usage, uerr := m.runner.Usage()
+		usage, uerr := m.runner.Usage(ctx)
 		entry.Usage = usage
 		entry.Err = uerr
 
@@ -445,6 +477,9 @@ func (m *Manager) Usage(name string) (entries []UsageEntry, err error) {
 			entry.Err = fmt.Errorf("read credential after usage for %s: %w", target.Name, rerr)
 		}
 		entries = append(entries, entry)
+		if err := ctx.Err(); err != nil {
+			return entries, err
+		}
 	}
 	return entries, nil
 }

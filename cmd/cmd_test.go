@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -28,6 +29,7 @@ type fakeService struct {
 	useProfile app.Profile
 	useErr     error
 
+	loginCtx       context.Context
 	loginName      string
 	loginNoBrowser bool
 	loginForce     bool
@@ -37,6 +39,7 @@ type fakeService struct {
 	removeName string
 	removeErr  error
 
+	usageCtx     context.Context
 	usageName    string
 	usageEntries []app.UsageEntry
 	usageErr     error
@@ -70,8 +73,9 @@ func (f *fakeService) Use(name string) (app.Profile, error) {
 	return f.useProfile, f.useErr
 }
 
-func (f *fakeService) Login(name string, noBrowser, force bool) (app.Profile, error) {
+func (f *fakeService) Login(ctx context.Context, name string, noBrowser, force bool) (app.Profile, error) {
 	f.loginCalls++
+	f.loginCtx = ctx
 	f.loginName, f.loginNoBrowser, f.loginForce = name, noBrowser, force
 	return f.loginProfile, f.loginErr
 }
@@ -82,8 +86,9 @@ func (f *fakeService) Remove(name string) error {
 	return f.removeErr
 }
 
-func (f *fakeService) Usage(name string) ([]app.UsageEntry, error) {
+func (f *fakeService) Usage(ctx context.Context, name string) ([]app.UsageEntry, error) {
 	f.usageCalls++
+	f.usageCtx = ctx
 	f.usageName = name
 	return f.usageEntries, f.usageErr
 }
@@ -108,10 +113,15 @@ func (p *fakePicker) Pick(title string, options []ui.Option) (string, error) {
 
 func runCmd(t *testing.T, svc *fakeService, picker *fakePicker, args ...string) (string, error) {
 	t.Helper()
+	return runCmdContext(t, context.Background(), svc, picker, args...)
+}
+
+func runCmdContext(t *testing.T, ctx context.Context, svc *fakeService, picker *fakePicker, args ...string) (string, error) {
+	t.Helper()
 	var out bytes.Buffer
 	root := NewRootCmd(svc, picker, &out, "1.2.3")
 	root.SetArgs(args)
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
 	return out.String(), err
 }
 
@@ -516,6 +526,27 @@ func TestUsageNamedArgumentAndJSON(t *testing.T) {
 	}
 }
 
+func TestCommandsPropagateContext(t *testing.T) {
+	type ctxKey struct{}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
+	svc := &fakeService{
+		loginProfile: app.Profile{Name: "work", Email: "w@example.com"},
+		usageEntries: []app.UsageEntry{{Name: "work", Email: "w@example.com"}},
+	}
+	if _, err := runCmdContext(t, ctx, svc, &fakePicker{}, "login", "work"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if svc.loginCtx != ctx {
+		t.Fatal("login command did not pass root context to service")
+	}
+	if _, err := runCmdContext(t, ctx, svc, &fakePicker{}, "usage", "--all"); err != nil {
+		t.Fatalf("usage: %v", err)
+	}
+	if svc.usageCtx != ctx {
+		t.Fatal("usage command did not pass root context to service")
+	}
+}
+
 func TestUsageSetupErrorPropagates(t *testing.T) {
 	boom := errors.New("dbus down")
 	svc := &fakeService{usageErr: boom}
@@ -602,6 +633,54 @@ func TestUsageAllRejectsName(t *testing.T) {
 	}
 	if svc.usageCalls != 0 {
 		t.Fatalf("Usage calls = %d", svc.usageCalls)
+	}
+}
+
+func TestUsageRejectsEmptyName(t *testing.T) {
+	svc := &fakeService{}
+	_, err := runCmd(t, svc, &fakePicker{}, "usage", "")
+	if err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("err = %v, want empty name error", err)
+	}
+	if svc.usageCalls != 0 {
+		t.Fatalf("Usage calls = %d", svc.usageCalls)
+	}
+}
+
+func TestUsageTableSanitizesMultilineCells(t *testing.T) {
+	svc := &fakeService{
+		usageEntries: []app.UsageEntry{
+			{Name: "work", Email: "w@example.com", Err: errors.New("first line\nsecond\tcolumn")},
+			{
+				Name:  "personal",
+				Email: "p@example.com",
+				Usage: agy.Usage{
+					Status: "SUCCESS",
+					Groups: []agy.UsageGroup{{
+						Name: "Gemini Models",
+						Buckets: []agy.UsageBucket{{
+							Window:            "weekly",
+							RemainingFraction: 0.5,
+							ResetTime:         "bad\nreset\tvalue",
+						}},
+					}},
+				},
+			},
+		},
+	}
+	out, err := runCmd(t, svc, &fakePicker{}, "usage", "--all")
+	if err == nil {
+		t.Fatal("expected error for failed account")
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("output lines = %d, want 3:\n%s", len(lines), out)
+	}
+	if !strings.Contains(out, "first line second column") {
+		t.Fatalf("error cell not sanitized: %q", out)
+	}
+	if !strings.Contains(out, "bad reset value") {
+		t.Fatalf("reset cell not sanitized: %q", out)
 	}
 }
 

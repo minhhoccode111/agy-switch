@@ -6,10 +6,9 @@ import (
 	"fmt"
 )
 
-// Credential is the credential JSON stored by agy in the keyring.
-// Raw is preserved verbatim so unknown fields survive a round trip.
+// Credential holds display metadata parsed from the credential JSON stored by
+// agy in the keyring. Callers that need the exact credential keep the raw string.
 type Credential struct {
-	Raw   string
 	Email string
 	Tier  string
 }
@@ -26,7 +25,6 @@ func ParseCredential(raw string) (Credential, error) {
 		return Credential{}, fmt.Errorf("parse agy credential: %w", err)
 	}
 	return Credential{
-		Raw:   raw,
 		Email: view.IDTokenEmail,
 		Tier:  view.TierDisplayName,
 	}, nil

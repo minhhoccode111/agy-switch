@@ -14,9 +14,6 @@ func TestParseCredential(t *testing.T) {
 	if cred.Tier != "Google AI Pro" {
 		t.Fatalf("Tier = %q", cred.Tier)
 	}
-	if cred.Raw != raw {
-		t.Fatalf("Raw was not preserved")
-	}
 }
 
 func TestParseCredentialRejectsInvalidJSON(t *testing.T) {

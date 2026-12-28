@@ -49,6 +49,7 @@ agy-switch remove work
 ```
 
 Use `--force` with `save` or `login` to overwrite an existing saved name.
+Set `AGY_SWITCH_ACCESSIBLE=1` to use the accessible interactive picker mode.
 
 `usage` checks the active account by default (or all saved accounts with `-a`/`--all`) and temporarily swaps each saved credential into the active keyring slot, runs `agy --no-server usage --json`, and always restores the account that was active before (including removing the marker and keyring slot if you were signed out). If `agy` refreshed a token during the check, the updated credential is saved back to that profile.
 
