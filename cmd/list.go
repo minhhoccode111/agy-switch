@@ -1,0 +1,56 @@
+package cmd
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"text/tabwriter"
+
+	"github.com/minhhoccode111/agy-switch/internal/app"
+	"github.com/spf13/cobra"
+)
+
+func newListCmd(svc Service, out io.Writer) *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List saved accounts",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profiles, err := svc.ListProfiles()
+			if err != nil {
+				return err
+			}
+			if len(profiles) == 0 {
+				fmt.Fprintln(out, "No saved accounts. Save one with: agy-switch save <name>")
+				return nil
+			}
+
+			activeEmail := ""
+			cur, err := svc.Current()
+			if err == nil {
+				activeEmail = cur.Email
+			} else if !errors.Is(err, app.ErrNotSignedIn) {
+				return err
+			}
+
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "NAME\tEMAIL\tTIER\tACTIVE")
+			for _, p := range profiles {
+				active := ""
+				if activeEmail != "" && p.Email == activeEmail {
+					active = "*"
+				}
+				email := p.Email
+				if email == "" {
+					email = "-"
+				}
+				tier := p.Tier
+				if tier == "" {
+					tier = "-"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p.Name, email, tier, active)
+			}
+			return tw.Flush()
+		},
+	}
+}
