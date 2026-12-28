@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/minhhoccode111/agy-switch/internal/agy"
 	"github.com/minhhoccode111/agy-switch/internal/app"
@@ -40,13 +41,18 @@ type fakeService struct {
 	usageEntries []app.UsageEntry
 	usageErr     error
 
-	useCalls    int
-	saveCalls   int
-	loginCalls  int
-	removeCalls int
+	currentCalls int
+	useCalls     int
+	saveCalls    int
+	loginCalls   int
+	removeCalls  int
+	usageCalls   int
 }
 
-func (f *fakeService) Current() (app.Current, error) { return f.current, f.currentErr }
+func (f *fakeService) Current() (app.Current, error) {
+	f.currentCalls++
+	return f.current, f.currentErr
+}
 
 func (f *fakeService) ListProfiles() ([]app.Profile, error) {
 	return f.profiles, f.profilesErr
@@ -77,6 +83,7 @@ func (f *fakeService) Remove(name string) error {
 }
 
 func (f *fakeService) Usage(name string) ([]app.UsageEntry, error) {
+	f.usageCalls++
 	f.usageName = name
 	return f.usageEntries, f.usageErr
 }
@@ -360,7 +367,37 @@ func TestRemove(t *testing.T) {
 	}
 }
 
+func TestRemoveAlias(t *testing.T) {
+	svc := &fakeService{}
+	out, err := runCmd(t, svc, &fakePicker{}, "rm", "work")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if svc.removeName != "work" {
+		t.Fatalf("Remove name = %q", svc.removeName)
+	}
+	if out != "Removed work\n" {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestListAlias(t *testing.T) {
+	svc := &fakeService{
+		profiles: []app.Profile{{Name: "work", Email: "w@example.com", Tier: "Free"}},
+	}
+	out, err := runCmd(t, svc, &fakePicker{}, "ls")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(out, "work") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
 func TestUsageTable(t *testing.T) {
+	oldLocal := time.Local
+	time.Local = time.FixedZone("TEST", 7*60*60)
+	defer func() { time.Local = oldLocal }()
 	svc := &fakeService{
 		usageEntries: []app.UsageEntry{
 			{
@@ -381,9 +418,12 @@ func TestUsageTable(t *testing.T) {
 			{Name: "work", Email: "w@example.com", Err: errors.New("token expired")},
 		},
 	}
-	out, err := runCmd(t, svc, &fakePicker{}, "usage")
+	out, err := runCmd(t, svc, &fakePicker{}, "usage", "--all")
 	if err == nil {
 		t.Fatal("expected error for failed account")
+	}
+	if svc.usageName != "" || svc.currentCalls != 0 {
+		t.Fatalf("Usage name = %q, Current calls = %d", svc.usageName, svc.currentCalls)
 	}
 	if !strings.Contains(err.Error(), "work") {
 		t.Fatalf("error = %v, want account name", err)
@@ -395,7 +435,7 @@ func TestUsageTable(t *testing.T) {
 	if !strings.Contains(lines[0], "ACCOUNT") || !strings.Contains(lines[0], "GROUP") || !strings.Contains(lines[0], "REMAINING") {
 		t.Fatalf("header = %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "personal") || !strings.Contains(lines[1], "weekly") || !strings.Contains(lines[1], "87%") || !strings.Contains(lines[1], "2027-01-03 05:30 UTC") {
+	if !strings.Contains(lines[1], "personal") || !strings.Contains(lines[1], "weekly") || !strings.Contains(lines[1], "87%") || !strings.Contains(lines[1], "2027-01-03 12:30 TEST") {
 		t.Fatalf("row 1 = %q", lines[1])
 	}
 	if !strings.Contains(lines[2], "personal") || !strings.Contains(lines[2], "5h") || !strings.Contains(lines[2], "100%") {
@@ -403,6 +443,18 @@ func TestUsageTable(t *testing.T) {
 	}
 	if !strings.Contains(lines[3], "work") || !strings.Contains(lines[3], "token expired") {
 		t.Fatalf("row 3 = %q", lines[3])
+	}
+}
+
+func TestFormatResetLocalTime(t *testing.T) {
+	oldLocal := time.Local
+	time.Local = time.FixedZone("TEST", 7*60*60)
+	defer func() { time.Local = oldLocal }()
+	if got := formatReset("2027-01-03T05:30:51Z"); got != "2027-01-03 12:30 TEST" {
+		t.Fatalf("formatReset = %q", got)
+	}
+	if got := formatReset(""); got != "-" {
+		t.Fatalf("formatReset empty = %q", got)
 	}
 }
 
@@ -467,9 +519,89 @@ func TestUsageNamedArgumentAndJSON(t *testing.T) {
 func TestUsageSetupErrorPropagates(t *testing.T) {
 	boom := errors.New("dbus down")
 	svc := &fakeService{usageErr: boom}
-	_, err := runCmd(t, svc, &fakePicker{}, "usage")
+	_, err := runCmd(t, svc, &fakePicker{}, "usage", "--all")
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want boom", err)
+	}
+}
+
+func TestUsageDefaultsToCurrentProfile(t *testing.T) {
+	svc := &fakeService{
+		current:      app.Current{Email: "w@example.com", ProfileName: "work"},
+		usageEntries: []app.UsageEntry{{Name: "work", Email: "w@example.com", Active: true}},
+	}
+	out, err := runCmd(t, svc, &fakePicker{}, "usage")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if svc.usageCalls != 1 || svc.usageName != "work" {
+		t.Fatalf("Usage calls=%d name=%q", svc.usageCalls, svc.usageName)
+	}
+	if !strings.Contains(out, "work") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestUsageAllFlag(t *testing.T) {
+	for _, flag := range []string{"-a", "--all"} {
+		t.Run(flag, func(t *testing.T) {
+			svc := &fakeService{
+				current: app.Current{Email: "p@example.com", ProfileName: "personal"},
+				usageEntries: []app.UsageEntry{
+					{Name: "personal", Email: "p@example.com"},
+					{Name: "work", Email: "w@example.com"},
+				},
+			}
+			out, err := runCmd(t, svc, &fakePicker{}, "usage", flag)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if svc.usageCalls != 1 || svc.usageName != "" {
+				t.Fatalf("Usage calls=%d name=%q", svc.usageCalls, svc.usageName)
+			}
+			if svc.currentCalls != 0 {
+				t.Fatalf("Current calls = %d", svc.currentCalls)
+			}
+			if !strings.Contains(out, "personal") || !strings.Contains(out, "work") {
+				t.Fatalf("output = %q", out)
+			}
+		})
+	}
+}
+
+func TestUsageDefaultCurrentNotSignedIn(t *testing.T) {
+	svc := &fakeService{currentErr: app.ErrNotSignedIn}
+	_, err := runCmd(t, svc, &fakePicker{}, "usage")
+	if !errors.Is(err, app.ErrNotSignedIn) {
+		t.Fatalf("err = %v, want ErrNotSignedIn", err)
+	}
+	if !strings.Contains(err.Error(), "--all") {
+		t.Fatalf("err = %v, want --all hint", err)
+	}
+	if svc.usageCalls != 0 {
+		t.Fatalf("Usage calls = %d", svc.usageCalls)
+	}
+}
+
+func TestUsageDefaultCurrentUnsaved(t *testing.T) {
+	svc := &fakeService{current: app.Current{Email: "x@example.com"}}
+	_, err := runCmd(t, svc, &fakePicker{}, "usage")
+	if err == nil || !strings.Contains(err.Error(), "not saved") {
+		t.Fatalf("err = %v, want not saved", err)
+	}
+	if svc.usageCalls != 0 {
+		t.Fatalf("Usage calls = %d", svc.usageCalls)
+	}
+}
+
+func TestUsageAllRejectsName(t *testing.T) {
+	svc := &fakeService{}
+	_, err := runCmd(t, svc, &fakePicker{}, "usage", "--all", "work")
+	if err == nil || !strings.Contains(err.Error(), "cannot use --all") {
+		t.Fatalf("err = %v, want --all conflict", err)
+	}
+	if svc.usageCalls != 0 {
+		t.Fatalf("Usage calls = %d", svc.usageCalls)
 	}
 }
 
@@ -481,5 +613,19 @@ func TestVersion(t *testing.T) {
 	}
 	if out != "1.2.3\n" {
 		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestVersionFlag(t *testing.T) {
+	for _, flag := range []string{"-v", "--version"} {
+		t.Run(flag, func(t *testing.T) {
+			out, err := runCmd(t, &fakeService{}, &fakePicker{}, flag)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if out != "1.2.3\n" {
+				t.Fatalf("output = %q", out)
+			}
+		})
 	}
 }

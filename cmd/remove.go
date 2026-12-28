@@ -9,9 +9,10 @@ import (
 
 func newRemoveCmd(svc Service, out io.Writer) *cobra.Command {
 	return &cobra.Command{
-		Use:   "remove <name>",
-		Short: "Remove a saved account",
-		Args:  cobra.ExactArgs(1),
+		Use:     "remove <name>",
+		Short:   "Remove a saved account",
+		Aliases: []string{"rm"},
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := svc.Remove(args[0]); err != nil {
 				return err

@@ -34,21 +34,23 @@ agy-switch                           # interactive picker
 agy-switch use work                  # direct
 
 # Inspect accounts
-agy-switch list                      # saved accounts, active one marked with *
+agy-switch list                      # saved accounts, active one marked with * (alias: ls)
 agy-switch current                   # email, tier and saved name of the active login
+agy-switch version                   # print the version (also: -v / --version)
 
-# Quota for every saved account
-agy-switch usage
+# Quota for the active account (or every saved account)
+agy-switch usage                     # active account only
+agy-switch usage -a                  # all saved accounts (alias: --all)
 agy-switch usage work                # just one account
 agy-switch usage --json              # machine-readable output
 
-# Remove a saved copy (does not sign out the active agy session)
+# Remove a saved copy (does not sign out the active agy session; alias: rm)
 agy-switch remove work
 ```
 
 Use `--force` with `save` or `login` to overwrite an existing saved name.
 
-`usage` temporarily swaps each saved credential into the active keyring slot, runs `agy --no-server usage --json`, and always restores the account that was active before (including removing the marker and keyring slot if you were signed out). If `agy` refreshed a token during the check, the updated credential is saved back to that profile.
+`usage` checks the active account by default (or all saved accounts with `-a`/`--all`) and temporarily swaps each saved credential into the active keyring slot, runs `agy --no-server usage --json`, and always restores the account that was active before (including removing the marker and keyring slot if you were signed out). If `agy` refreshed a token during the check, the updated credential is saved back to that profile.
 
 ## How it works
 

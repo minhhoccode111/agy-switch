@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -14,15 +15,30 @@ import (
 )
 
 func newUsageCmd(svc Service, out io.Writer) *cobra.Command {
-	var asJSON bool
+	var asJSON, all bool
 	cmd := &cobra.Command{
 		Use:   "usage [name]",
-		Short: "Show quota usage for one or all saved accounts",
+		Short: "Show quota usage (active account by default)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if all && len(args) == 1 {
+				return errors.New("cannot use --all with an account name")
+			}
 			name := ""
 			if len(args) == 1 {
 				name = args[0]
+			} else if !all {
+				cur, err := svc.Current()
+				if err != nil {
+					if errors.Is(err, app.ErrNotSignedIn) {
+						return fmt.Errorf("%w (use --all to check saved accounts)", err)
+					}
+					return err
+				}
+				if cur.ProfileName == "" {
+					return errors.New("active agy account is not saved; save it with: agy-switch save <name>, or use --all")
+				}
+				name = cur.ProfileName
 			}
 			entries, err := svc.Usage(name)
 			if err != nil {
@@ -50,6 +66,7 @@ func newUsageCmd(svc Service, out io.Writer) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
+	cmd.Flags().BoolVarP(&all, "all", "a", false, "show usage for all saved accounts")
 	return cmd
 }
 
@@ -65,7 +82,7 @@ func formatReset(raw string) string {
 	if err != nil {
 		return raw
 	}
-	return t.UTC().Format("2006-01-02 15:04 UTC")
+	return t.Local().Format("2006-01-02 15:04 MST")
 }
 
 func writeUsageTable(out io.Writer, entries []app.UsageEntry) error {

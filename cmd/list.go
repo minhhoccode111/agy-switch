@@ -12,9 +12,10 @@ import (
 
 func newListCmd(svc Service, out io.Writer) *cobra.Command {
 	return &cobra.Command{
-		Use:   "list",
-		Short: "List saved accounts",
-		Args:  cobra.NoArgs,
+		Use:     "list",
+		Short:   "List saved accounts",
+		Aliases: []string{"ls"},
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			profiles, err := svc.ListProfiles()
 			if err != nil {

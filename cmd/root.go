@@ -24,10 +24,14 @@ type Service interface {
 
 // NewRootCmd builds the agy-switch command tree.
 func NewRootCmd(svc Service, picker ui.Picker, out io.Writer, version string) *cobra.Command {
+	if version == "" {
+		version = "dev"
+	}
 	root := &cobra.Command{
 		Use:           "agy-switch",
 		Short:         "Switch between agy accounts and check quota",
 		Long:          "agy-switch saves multiple agy logins in the system keyring so you can switch between them and check their quota quickly.",
+		Version:       version,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -35,6 +39,8 @@ func NewRootCmd(svc Service, picker ui.Picker, out io.Writer, version string) *c
 			return runInteractiveUse(svc, picker, out)
 		},
 	}
+	root.SetOut(out)
+	root.SetVersionTemplate("{{.Version}}\n")
 	root.AddCommand(
 		newUseCmd(svc, picker, out),
 		newListCmd(svc, out),
