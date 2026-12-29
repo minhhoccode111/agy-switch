@@ -1,16 +1,22 @@
 # agy-switch
 
-A small CLI to switch between multiple `agy` accounts and check their quota without logging out and back in.
+A small CLI to switch between multiple `agy` CLI accounts and check their quota without logging out and back in.
 
 `agy` stores its active login in the system keyring (`service=gemini`, `username=antigravity-unified`). `agy-switch` saves copies of that credential under your own profile names in the same keyring (under `service=agy-switch`) and swaps them in on demand. Tokens stay in the keyring; nothing sensitive is written to disk.
 
 ## Requirements
 
-- Linux with a Secret Service keyring (GNOME Keyring) unlocked in the user session
-- `agy` installed and on `PATH`
-- Go 1.23+ to build
+- **Linux only** with a Secret Service keyring (GNOME Keyring) unlocked in the user session; macOS and Windows are not supported
+- **`agy` CLI only** (`agy` installed and on `PATH`); does not support Antigravity Desktop or the IDE, which store credentials separately
+- Go 1.23+ to install or build from source
 
 ## Install
+
+```sh
+go install github.com/minhhoccode111/agy-switch@latest
+```
+
+From a local clone:
 
 ```sh
 make build                  # ./bin/agy-switch
